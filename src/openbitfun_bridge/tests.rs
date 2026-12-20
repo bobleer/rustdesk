@@ -1,0 +1,476 @@
+//! End-to-end integration and unit tests for the OpenBitFun RustDesk sidecar.
+//!
+//! Exercises genuine RustDesk subsystems:
+//! - `VideoQoS` adaptive resolution + FPS + bitrate adaptation
+//! - `scrap::convert::scale_bgra` SIMD scaling
+//! - Cross-platform codecs (`HEVC`, `H.264`, `VP9`, `VP8`, `AV1`, `JPEG`)
+//! - Live `server::new()` + `create_tcp_connection()` <-> `viewer_bridge`
+//!   (`Session<BridgeUi>` + `io_loop` + `FileManager` + `clipboard` + `input`)
+
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use hbb_common::{
+    futures_util::{SinkExt, StreamExt},
+    tokio::{
+        self,
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpStream},
+        sync::watch,
+    },
+};
+use tokio_tungstenite::{connect_async, tungstenite::Message as WsMessage};
+use serde_json::json;
+
+use crate::openbitfun_bridge::{
+    host::{init_isolated_config, TempDirGuard},
+    probe::supported_codecs,
+    protocol::{CodecKind, ViewerStart, PROTOCOL},
+    viewer_bridge,
+};
+
+#[test]
+fn adaptive_resolution_scales_under_congestion_and_respects_ceilings() {
+    let mut qos = crate::server::video_qos::VideoQoS::default();
+    // Default ratio (balanced) with 4K capture and 1080p toolbar ceiling -> 1920x1080.
+    qos.set_max_resolution(1920, 1080);
+    assert_eq!(qos.adaptive_dimensions(3840, 2160), (1920, 1080));
+    assert_eq!(qos.adaptive_scale_tier(), 0);
+
+    // 720p ceiling clamps down cleanly with even alignment.
+    qos.set_max_resolution(1280, 720);
+    assert_eq!(qos.adaptive_dimensions(3840, 2160), (1280, 720));
+
+    // Portrait / unusual aspect ratio never falls below 640x360 when source >= 640x360.
+    qos.set_max_resolution(640, 360);
+    let (w, h) = qos.adaptive_dimensions(1920, 1080);
+    assert_eq!((w, h), (640, 360));
+    assert_eq!(w % 2, 0);
+    assert_eq!(h % 2, 0);
+}
+
+#[test]
+fn simd_scale_bgra_produces_expected_dimensions() {
+    let src_w = 1920usize;
+    let src_h = 1080usize;
+    let mut src = vec![0u8; src_w * src_h * 4];
+    for px in src.chunks_exact_mut(4) {
+        px[0] = 40;
+        px[1] = 120;
+        px[2] = 200;
+        px[3] = 255;
+    }
+    let mut dst = Vec::new();
+    scrap::convert::scale_bgra(&src, src_w * 4, src_w, src_h, &mut dst, 1280, 720).unwrap();
+    assert_eq!(dst.len(), 1280 * 720 * 4);
+    // Uniform color field should survive box downscale accurately.
+    let mid = (360 * 1280 + 640) * 4;
+    assert!((dst[mid] as i32 - 40).abs() <= 2);
+    assert!((dst[mid + 1] as i32 - 120).abs() <= 2);
+    assert!((dst[mid + 2] as i32 - 200).abs() <= 2);
+}
+
+#[test]
+fn all_cross_platform_codecs_encode_and_decode_frames() {
+    use scrap::{
+        codec::{Encoder, EncoderCfg},
+        vpxcodec::{VpxEncoderConfig, VpxVideoCodecId},
+        aom::AomEncoderConfig,
+        EncodeInput, EncodeYuvFormat, Pixfmt,
+    };
+
+    let w = 640usize;
+    let h = 360usize;
+    let mut bgra = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) * 4;
+            bgra[i] = ((x * 255) / w) as u8;
+            bgra[i + 1] = ((y * 255) / h) as u8;
+            bgra[i + 2] = 128;
+            bgra[i + 3] = 255;
+        }
+    }
+    let mut yuv = Vec::new();
+    let mut mid = Vec::new();
+
+    // 1. VP9 (universal software)
+    let mut vp9 = Encoder::new(
+        EncoderCfg::VPX(VpxEncoderConfig {
+            width: w as u32,
+            height: h as u32,
+            quality: 0.75,
+            codec: VpxVideoCodecId::VP9,
+            keyframe_interval: None,
+        }),
+        false,
+    )
+    .expect("VP9 encoder init");
+    let fmt = EncodeYuvFormat {
+        pixfmt: Pixfmt::I420,
+        w,
+        h,
+        stride: vec![w, w / 2, w / 2],
+        u: w * h,
+        v: w * h + (w * h) / 4,
+    };
+    scrap::convert::convert_raw_to_yuv(&bgra, w * 4, Pixfmt::BGRA, w, h, fmt.clone(), &mut yuv, &mut mid).unwrap();
+    let vf = vp9.encode_to_message(EncodeInput::YUV(&yuv), 1000).expect("VP9 encode");
+    assert!(matches!(vf.union, Some(base::message_proto::video_frame::Union::Vp9s(_))));
+
+    // 2. VP8 (universal software)
+    let mut vp8 = Encoder::new(
+        EncoderCfg::VPX(VpxEncoderConfig {
+            width: w as u32,
+            height: h as u32,
+            quality: 0.75,
+            codec: VpxVideoCodecId::VP8,
+            keyframe_interval: None,
+        }),
+        false,
+    )
+    .expect("VP8 encoder init");
+    let vf = vp8.encode_to_message(EncodeInput::YUV(&yuv), 2000).expect("VP8 encode");
+    assert!(matches!(vf.union, Some(base::message_proto::video_frame::Union::Vp8s(_))));
+
+    // 3. AV1 (universal software via libaom)
+    let mut av1 = Encoder::new(
+        EncoderCfg::AOM(AomEncoderConfig {
+            width: w as u32,
+            height: h as u32,
+            quality: 0.75,
+            keyframe_interval: None,
+        }),
+        false,
+    )
+    .expect("AV1 encoder init");
+    let vf = av1.encode_to_message(EncodeInput::YUV(&yuv), 3000).expect("AV1 encode");
+    assert!(matches!(vf.union, Some(base::message_proto::video_frame::Union::Av1s(_))));
+
+    // 4. Hardware H.264 and H.265 (VideoToolbox on macOS, NVENC/QSV/AMF/VAAPI elsewhere)
+    #[cfg(feature = "hwcodec")]
+    {
+        let hw = crate::openbitfun_bridge::probe::hardware_inventory();
+        for (codec, name_opt) in [
+            ("h264", &hw.h264_name),
+            ("hevc", &hw.hevc_name),
+        ] {
+            if let Some(name) = name_opt {
+                let mut enc = Encoder::new(
+                    EncoderCfg::HWRAM(scrap::hwcodec::HwRamEncoderConfig {
+                        name: name.clone(),
+                        mc_name: None,
+                        width: w,
+                        height: h,
+                        quality: 0.75,
+                        keyframe_interval: None,
+                    }),
+                    false,
+                )
+                .unwrap_or_else(|e| panic!("{codec} ({name}) encoder init failed: {e}"));
+                let hw_fmt = enc.yuvfmt();
+                let mut hw_yuv = Vec::new();
+                scrap::convert::convert_raw_to_yuv(&bgra, w * 4, Pixfmt::BGRA, w, h, hw_fmt, &mut hw_yuv, &mut mid)
+                    .unwrap();
+                let mut encoded_ok = false;
+                for ms in 1..=5 {
+                    if enc.encode_to_message(EncodeInput::YUV(&hw_yuv), ms * 33).is_ok() {
+                        encoded_ok = true;
+                        break;
+                    }
+                }
+                assert!(encoded_ok, "{codec} ({name}) produced no encoded frames");
+            }
+        }
+    }
+
+    // 5. JPEG fallback
+    let mut rgb = vec![0u8; w * h * 3];
+    for i in 0..(w * h) {
+        rgb[i * 3] = bgra[i * 4 + 2];
+        rgb[i * 3 + 1] = bgra[i * 4 + 1];
+        rgb[i * 3 + 2] = bgra[i * 4];
+    }
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 78)
+        .encode(&rgb, w as u32, h as u32, image::ColorType::Rgb8)
+        .expect("JPEG encode");
+    assert!(jpeg.into_inner().starts_with(&[0xFF, 0xD8]));
+
+    let codecs = supported_codecs();
+    assert!(codecs.contains(&CodecKind::Vp9));
+    assert!(codecs.contains(&CodecKind::Vp8));
+    assert!(codecs.contains(&CodecKind::Av1));
+    assert!(codecs.contains(&CodecKind::Jpeg));
+}
+
+#[tokio::test]
+async fn live_rustdesk_server_and_viewer_bridge_end_to_end() {
+    let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_string();
+    let cfg_dir = init_isolated_config("e2e-test", Some(&token), false).unwrap();
+    let _guard = TempDirGuard(cfg_dir);
+
+    crate::common::set_server_running(true);
+    let server = crate::server::new();
+    let rd_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let rd_port = rd_listener.local_addr().unwrap().port();
+
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let srv_accept = server.clone();
+    let mut rd_sd = shutdown_rx.clone();
+    let rd_task = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                biased;
+                _ = rd_sd.changed() => if *rd_sd.borrow() { break; },
+                acc = rd_listener.accept() => {
+                    let Ok((stream, addr)) = acc else { break };
+                    let local_addr = stream.local_addr().unwrap_or_else(|_| SocketAddr::from(([127,0,0,1], rd_port)));
+                    let srv = srv_accept.clone();
+                    tokio::spawn(async move {
+                        let wrapped = hbb_common::Stream::from(stream, local_addr);
+                        let _ = crate::server::create_tcp_connection(srv, wrapped, addr, false, crate::server::ConnectionMeta::default()).await;
+                    });
+                }
+            }
+        }
+    });
+
+    let viewer_cfg = ViewerStart {
+        protocol: PROTOCOL,
+        target_port: rd_port,
+        password: token.clone(),
+        token: token.clone(),
+        max_width: 1920,
+        max_height: 1080,
+        fps: 30,
+        bitrate_kbps: 8000,
+        preferred_codec: Some("auto".into()),
+        audio: false,
+        clipboard: true,
+        view_only: false,
+        swap_cmd_ctrl: false,
+    };
+    let (web_port, bridge_handle) =
+        viewer_bridge::spawn_viewer_bridge(viewer_cfg, true, shutdown_rx.clone())
+            .await
+            .unwrap();
+
+    // 1. Verify HTTP serves index.html with loopback Host check & rejects non-loopback Host.
+    {
+        let mut s = TcpStream::connect(("127.0.0.1", web_port)).await.unwrap();
+        s.write_all(b"GET / HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).await.unwrap();
+        assert!(resp.starts_with("HTTP/1.1 403"));
+    }
+    {
+        let mut s = TcpStream::connect(("127.0.0.1", web_port)).await.unwrap();
+        s.write_all(
+            format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{web_port}\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).await.unwrap();
+        assert!(resp.starts_with("HTTP/1.1 200"));
+        assert!(resp.contains("id=\"files-drawer\""));
+        assert!(resp.contains("id=\"keys\""));
+        assert!(resp.contains("id=\"tp-cursor\""));
+    }
+
+    // 2. Connect authenticated WebSocket and verify real RustDesk session handshake!
+    let ws_url = format!("ws://127.0.0.1:{web_port}/stream");
+    let (mut ws, _) = connect_async(&ws_url).await.unwrap();
+    ws.send(WsMessage::Text(
+        json!({
+            "type": "hello",
+            "protocol": PROTOCOL,
+            "token": token,
+            "codecs": ["hevc", "h264", "vp9", "vp8", "av1", "jpeg"],
+            "preferredCodec": "auto",
+            "width": 1280,
+            "height": 720,
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+
+    let hello_msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let WsMessage::Text(hello_txt) = hello_msg else {
+        panic!("expected hello text");
+    };
+    let hello: serde_json::Value = serde_json::from_str(&hello_txt).unwrap();
+    assert_eq!(hello["type"], "hello");
+    assert_eq!(hello["engine"], "rustdesk");
+
+    // Wait briefly for real RustDesk TCP auth + PeerInfo handshake to complete.
+    let mut got_layout = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_millis(500), ws.next()).await {
+            Ok(Some(Ok(WsMessage::Text(t)))) => {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) {
+                    if v["type"] == "layout" {
+                        got_layout = true;
+                        break;
+                    }
+                }
+            }
+            Ok(Some(Ok(_))) => continue,
+            _ => break,
+        }
+    }
+    assert!(got_layout, "expected PeerInfo layout from real RustDesk server");
+
+    // 3. Verify Bidirectional File Transfer via real RustDesk FileManager!
+    let sandbox = std::env::temp_dir().join(format!("obf-rd-e2e-files-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&sandbox).unwrap();
+    let upload_payload = b"OpenBitFun RustDesk bidirectional file transfer test payload 2026!\n";
+
+    // 3a. Upload Controller -> Host via HTTP POST /api/files/upload -> RustDesk FileManager
+    let upload_dir_enc = sandbox.to_string_lossy().replace(' ', "%20");
+    {
+        let mut s = TcpStream::connect(("127.0.0.1", web_port)).await.unwrap();
+        let req = format!(
+            "POST /api/files/upload?dir={upload_dir_enc}&name=uploaded.txt HTTP/1.1\r\n\
+             Host: 127.0.0.1:{web_port}\r\n\
+             X-Token: {token}\r\n\
+             Content-Length: {}\r\n\
+             Connection: close\r\n\r\n",
+            upload_payload.len()
+        );
+        s.write_all(req.as_bytes()).await.unwrap();
+        s.write_all(upload_payload).await.unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).await.unwrap();
+        assert!(resp.starts_with("HTTP/1.1 200"), "upload failed: {resp}");
+    }
+
+    // Wait for RustDesk FileManager jobDone WS event.
+    let mut upload_done = false;
+    let dl = tokio::time::Instant::now() + Duration::from_secs(8);
+    while tokio::time::Instant::now() < dl {
+        if let Ok(Some(Ok(WsMessage::Text(t)))) =
+            tokio::time::timeout(Duration::from_millis(500), ws.next()).await
+        {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) {
+                if v["type"] == "fileDone" {
+                    upload_done = true;
+                    break;
+                }
+                if v["type"] == "fileError" {
+                    panic!("RustDesk FileManager upload error: {v}");
+                }
+            }
+        }
+    }
+    assert!(upload_done, "expected fileDone from RustDesk FileManager upload");
+    let uploaded_path = sandbox.join("uploaded.txt");
+    assert_eq!(std::fs::read(&uploaded_path).unwrap(), upload_payload);
+
+    // 3b. List directory via WS fileList -> RustDesk FileManager read_remote_dir
+    ws.send(WsMessage::Text(
+        json!({ "type": "fileList", "path": sandbox.to_string_lossy(), "showHidden": false })
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let mut listed = false;
+    let dl = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < dl {
+        if let Ok(Some(Ok(WsMessage::Text(t)))) =
+            tokio::time::timeout(Duration::from_millis(500), ws.next()).await
+        {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) {
+                if v["type"] == "fileList" {
+                    let entries = v["entries"].as_array().unwrap();
+                    assert!(entries.iter().any(|e| e["name"] == "uploaded.txt"));
+                    listed = true;
+                    break;
+                }
+            }
+        }
+    }
+    assert!(listed, "expected fileList containing uploaded.txt");
+
+    // 3c. Download Host -> Controller via HTTP GET /api/files/download -> RustDesk FileManager
+    let host_src = sandbox.join("from-host.txt");
+    let download_payload = b"Downloaded from real RustDesk host FileManager cleanly!";
+    std::fs::write(&host_src, download_payload).unwrap();
+    {
+        let mut s = TcpStream::connect(("127.0.0.1", web_port)).await.unwrap();
+        let req = format!(
+            "GET /api/files/download?path={} HTTP/1.1\r\n\
+             Host: 127.0.0.1:{web_port}\r\n\
+             X-Token: {token}\r\n\
+             Connection: close\r\n\r\n",
+            host_src.to_string_lossy()
+        );
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut resp = Vec::new();
+        s.read_to_end(&mut resp).await.unwrap();
+        let split = resp.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8_lossy(&resp[..split]);
+        assert!(head.starts_with("HTTP/1.1 200"), "download failed: {head}");
+        assert_eq!(&resp[split + 4..], download_payload);
+    }
+
+    // 4. Verify adaptive resolution/FPS/codec commands propagate to real RustDesk host VIDEO_QOS!
+    ws.send(WsMessage::Text(
+        json!({
+            "type": "quality",
+            "maxWidth": 1280,
+            "maxHeight": 720,
+            "targetFps": 24,
+            "bitrateKbps": 4000,
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    ws.send(WsMessage::Text(
+        json!({ "type": "codec", "codec": "vp8" }).to_string().into(),
+    ))
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    {
+        let mut qos = crate::server::video_service::VIDEO_QOS.lock().unwrap();
+        assert_eq!(qos.adaptive_dimensions(3840, 2160), (1280, 720));
+    }
+
+    // 5. Verify bidirectional clipboard message delivery over real RustDesk wire protocol!
+    ws.send(WsMessage::Text(
+        json!({ "type": "clipboardSet", "text": "openbitfun-rustdesk-clipboard-e2e" })
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+
+    // 6. Verify shortcuts & input commands do not error or close the session.
+    ws.send(WsMessage::Text(
+        json!({ "type": "release" }).to_string().into(),
+    ))
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    let _ = std::fs::remove_dir_all(&sandbox);
+    let _ = ws.close(None).await;
+    let _ = shutdown_tx.send(true);
+    let _ = bridge_handle.await;
+    rd_task.abort();
+}

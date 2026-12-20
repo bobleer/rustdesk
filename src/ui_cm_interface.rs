@@ -861,6 +861,66 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+/// In-process RustDesk FileManager backend for `openbitfun-rustdesk` (no `--cm` subprocess).
+pub async fn run_in_process_fs(
+    mut rx_to_cm: mpsc::UnboundedReceiver<Data>,
+    tx_from_cm: mpsc::UnboundedSender<Data>,
+) {
+    use hbb_common::tokio::time::{self, Duration};
+    const MILLI5: Duration = Duration::from_millis(5);
+    const MAX_BLOCKS_IN_FLIGHT: usize = 16;
+
+    let mut conn_id: i32 = 0;
+    let mut write_jobs: Vec<fs::TransferJob> = Vec::new();
+    let mut read_jobs: Vec<fs::TransferJob> = Vec::new();
+    let mut pipelined = false;
+    let mut blocks_in_flight: usize = 0;
+    let mut file_timer = crate::rustdesk_interval(time::interval(MILLI5));
+
+    loop {
+        let can_read = read_jobs
+            .iter()
+            .find(|job| !job.is_last_job)
+            .is_some_and(|job| !job.file_is_waiting() || job.file_confirmed());
+        tokio::select! {
+            biased;
+            item = rx_to_cm.recv() => {
+                let Some(data) = item else { break };
+                match data {
+                    Data::Login { id, .. } => {
+                        conn_id = id;
+                    }
+                    Data::Close | Data::Disconnected => break,
+                    Data::FileBlockConsumed => {
+                        blocks_in_flight = blocks_in_flight.saturating_sub(1);
+                    }
+                    Data::FS(fs) => {
+                        if let ipc::FS::ReadFile { pipelined: p, .. } = &fs {
+                            pipelined = *p;
+                        }
+                        handle_fs(fs, &mut write_jobs, &mut read_jobs, &tx_from_cm, None, conn_id).await;
+                        if !pipelined && !read_jobs.is_empty() {
+                            file_timer = crate::rustdesk_interval(time::interval(MILLI5));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ = async {
+                if !pipelined {
+                    file_timer.tick().await;
+                }
+            }, if can_read && blocks_in_flight < MAX_BLOCKS_IN_FLIGHT => {
+                let (sent, _final_log) = handle_read_jobs_tick(&mut read_jobs, &tx_from_cm, conn_id).await;
+                if sent && pipelined {
+                    blocks_in_flight += 1;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[tokio::main(flavor = "current_thread")]
 pub async fn start_ipc<T: InvokeUiCM>(cm: ConnectionManager<T>) {
     #[cfg(target_os = "windows")]

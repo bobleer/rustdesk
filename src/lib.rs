@@ -1,6 +1,6 @@
 #[cfg(any(test, not(target_os = "linux")))]
 mod audio_resampler;
-mod keyboard;
+pub mod keyboard;
 /// cbindgen:ignore
 pub mod platform;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -10,10 +10,10 @@ pub use platform::{
 };
 #[cfg(not(any(target_os = "ios")))]
 /// cbindgen:ignore
-mod server;
+pub mod server;
 #[cfg(not(any(target_os = "ios")))]
 pub use self::server::*;
-mod client;
+pub mod client;
 mod lan;
 #[cfg(not(any(target_os = "ios")))]
 mod rendezvous_mediator;
@@ -45,7 +45,7 @@ use common::*;
 mod auth_2fa;
 mod trusted_devices;
 #[cfg(not(target_os = "ios"))]
-mod clipboard;
+pub mod clipboard;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod core_main;
 mod custom_server;
@@ -64,8 +64,8 @@ mod whiteboard;
 mod updater;
 
 mod ui_cm_interface;
-mod ui_interface;
-mod ui_session_interface;
+pub mod ui_interface;
+pub mod ui_session_interface;
 
 mod hbbs_http;
 
@@ -78,3 +78,6 @@ pub mod privacy_mode;
 pub mod virtual_display_manager;
 
 mod kcp_stream;
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub mod openbitfun_bridge;

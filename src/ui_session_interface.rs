@@ -1767,6 +1767,21 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn printer_request(&self, id: i32, path: String);
     fn handle_screenshot_resp(&self, sid: String, msg: String);
     fn handle_terminal_response(&self, response: TerminalResponse);
+    /// Optional hook for WebCodecs passthrough bridges. Return `true` to skip
+    /// local software/RGBA video decoding while preserving RustDesk's QoS & stats.
+    fn on_encoded_video_frame(&self, _display: usize, _vf: &VideoFrame) -> bool {
+        false
+    }
+    /// Optional hook for forwarding RustDesk Opus audio frames to a web viewer.
+    /// Return `true` to skip local OS audio playback.
+    fn on_encoded_audio_frame(&self, _af: &AudioFrame) -> bool {
+        false
+    }
+    /// Optional hook to observe/intercept peer clipboard updates.
+    /// Return `true` to skip writing to the local OS clipboard (used when the bridge runs on the host for a remote mobile/web viewer).
+    fn on_peer_clipboard(&self, _cb: &Clipboard) -> bool {
+        false
+    }
 }
 
 impl<T: InvokeUiSession> Deref for Session<T> {

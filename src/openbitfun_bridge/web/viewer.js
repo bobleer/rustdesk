@@ -1,0 +1,563 @@
+// Main RustDesk-for-OpenBitFun Web Viewer entrypoint.
+// Connects to the local loopback RustDesk sidecar over WebSocket using the
+// one-time 64-hex token from the URL fragment (stripped immediately from URL).
+
+import {
+  PKT_AUDIO_OPUS,
+  PKT_VIDEO,
+  VIDEO_HEADER_LEN,
+  frameAck,
+  isViewerMessage,
+  keyframeRequest,
+  readVideoHeader,
+  redialDelay,
+} from './proto.js';
+import { MultiCodecVideoStream, probeViewerCodecs } from './video-stream.js';
+import { createSound, decodesOpus } from './sound.js';
+import { attachControls } from './controls.js';
+
+const token = location.hash.slice(1);
+history.replaceState(null, '', '/');
+
+let surface = document.getElementById('screen');
+const statLine = document.getElementById('stats');
+const filesDrawer = document.getElementById('files-drawer');
+const filesPathInput = document.getElementById('files-path');
+const filesListEl = document.getElementById('files-list');
+const filesStatusEl = document.getElementById('files-status');
+const filesUploadInput = document.getElementById('files-upload-input');
+let remoteDirPath = '';
+const report = (type, fields = {}) =>
+  window.nsh?.postMessage(JSON.stringify({ type, port: location.port, ...fields }));
+
+function setFilesStatus(msg) {
+  if (!filesStatusEl) return;
+  filesStatusEl.textContent = msg || '';
+  filesStatusEl.classList.toggle('hidden', !msg);
+}
+
+function requestFileList(dir = '') {
+  sendJson({ type: 'fileList', path: dir, showHidden: false });
+}
+
+function openFilesDrawer(show) {
+  if (!filesDrawer) return;
+  const next = typeof show === 'boolean' ? show : filesDrawer.classList.contains('hidden');
+  filesDrawer.classList.toggle('hidden', !next);
+  if (next) requestFileList(remoteDirPath);
+}
+
+function renderFileList(path, entries) {
+  remoteDirPath = path || '';
+  if (filesPathInput) filesPathInput.value = remoteDirPath;
+  if (!filesListEl) return;
+  filesListEl.textContent = '';
+  const sorted = [...(entries || [])].sort((a, b) => (b.isDir - a.isDir) || String(a.name).localeCompare(String(b.name)));
+  for (const item of sorted) {
+    const li = document.createElement('li');
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'fname';
+    nameSpan.textContent = (item.isDir ? '📁 ' : '📄 ') + item.name;
+    const fullPath = remoteDirPath
+      ? remoteDirPath.replace(/[\\/]+$/, '') + '/' + item.name
+      : item.name;
+    nameSpan.addEventListener('click', () => {
+      if (item.isDir) requestFileList(fullPath);
+    });
+    li.appendChild(nameSpan);
+    if (!item.isDir) {
+      const sz = document.createElement('span');
+      sz.className = 'fsize';
+      const bytes = Number(item.size) || 0;
+      sz.textContent = bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MB' : bytes >= 1024 ? Math.round(bytes / 1024) + ' KB' : bytes + ' B';
+      li.appendChild(sz);
+      const dl = document.createElement('button');
+      dl.type = 'button';
+      dl.className = 'faction';
+      dl.textContent = '⬇';
+      dl.title = 'Download';
+      dl.addEventListener('click', () => void downloadRemoteFile(fullPath, item.name));
+      li.appendChild(dl);
+    }
+    filesListEl.appendChild(li);
+  }
+}
+
+async function uploadLocalFile(file) {
+  if (!file) return;
+  setFilesStatus(`Uploading ${file.name}…`);
+  try {
+    const q = new URLSearchParams({ dir: remoteDirPath, name: file.name });
+    const res = await fetch(`/api/files/upload?${q}`, {
+      method: 'POST',
+      headers: { 'X-Token': token },
+      body: file,
+    });
+    if (!res.ok) throw new Error('upload_failed');
+  } catch {
+    setFilesStatus(`Upload failed: ${file.name}`);
+  }
+}
+
+async function downloadRemoteFile(remotePath, filename) {
+  setFilesStatus(`Downloading ${filename}…`);
+  try {
+    const q = new URLSearchParams({ path: remotePath });
+    const res = await fetch(`/api/files/download?${q}`, {
+      headers: { 'X-Token': token },
+    });
+    if (!res.ok) throw new Error('download_failed');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    setFilesStatus(`Downloaded ${filename}`);
+  } catch {
+    setFilesStatus(`Download failed: ${filename}`);
+  }
+}
+
+document.getElementById('files-up')?.addEventListener('click', () => {
+  const clean = remoteDirPath.replace(/[\\/]+$/, '');
+  const idx = Math.max(clean.lastIndexOf('/'), clean.lastIndexOf('\\'));
+  requestFileList(idx > 0 ? clean.slice(0, idx) : '/');
+});
+document.getElementById('files-refresh')?.addEventListener('click', () => requestFileList(remoteDirPath));
+document.getElementById('files-close')?.addEventListener('click', () => openFilesDrawer(false));
+filesPathInput?.addEventListener('keydown', (e) => {
+  e.stopPropagation();
+  if (e.key === 'Enter') requestFileList(filesPathInput.value.trim());
+});
+filesUploadInput?.addEventListener('change', () => {
+  const file = filesUploadInput.files?.[0];
+  filesUploadInput.value = '';
+  if (file) void uploadLocalFile(file);
+});
+
+const sound = createSound((code) => report('notice', { code }));
+
+let current = null;
+let retryTimer = null;
+let resizeTimer = null;
+let closed = false;
+let attempts = 0;
+let deadline = null;
+let audioPref = null;
+let qualityPref = null;
+let codecPref = null;
+let displayPref = null;
+let sessionCodecs = [];
+
+let barrier = false;
+let pasteSeq = 0;
+let awaitingPaste = null;
+
+function finishPaste(ok) {
+  const pending = awaitingPaste;
+  if (!pending) return;
+  clearTimeout(pending.timeout);
+  awaitingPaste = null;
+  pending.resolve(ok && pending.session === current && current?.live && !document.hidden);
+}
+
+function preparePaste() {
+  if (!barrier) return Promise.resolve(true);
+  if (!current?.live || document.hidden || awaitingPaste) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const id = ++pasteSeq;
+    const timeout = setTimeout(() => {
+      finishPaste(false);
+      report('notice', { code: 'clipboard_not_ready' });
+    }, 8000);
+    awaitingPaste = { session: current, resolve, id, timeout };
+    report('preparePaste', { id });
+  });
+}
+
+function sendRaw(data) {
+  const ws = current?.ws;
+  if (!current?.accepted || !ws || ws.readyState !== WebSocket.OPEN) return;
+  if (ws.bufferedAmount > 512 * 1024) {
+    ws.close();
+    return;
+  }
+  ws.send(data);
+}
+
+function sendJson(msg) {
+  sendRaw(JSON.stringify(msg));
+}
+
+function pixels() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  return {
+    width: Math.max(320, Math.round((surface.clientWidth || window.innerWidth) * dpr)),
+    height: Math.max(240, Math.round((surface.clientHeight || window.innerHeight) * dpr)),
+  };
+}
+
+function scheduleResize() {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => sendJson({ type: 'viewport', ...pixels() }), 130);
+}
+
+const controls = attachControls({
+  send: sendJson,
+  report,
+  resize: scheduleResize,
+  preparePaste,
+  cancelPaste: () => finishPaste(false),
+});
+
+function releaseSession(session) {
+  if (!session || session !== current) return;
+  finishPaste(false);
+  controls.setLive(false);
+  session.video?.release();
+  sound.stop();
+  current = null;
+  try { session.ws.close(); } catch {}
+}
+
+function end(code) {
+  if (closed) return;
+  closed = true;
+  clearTimeout(retryTimer);
+  clearTimeout(resizeTimer);
+  clearInterval(watchdog);
+  if (!code) {
+    controls.release();
+    sendJson({ type: 'close' });
+  }
+  releaseSession(current);
+  if (code) report('error', { code });
+}
+
+function retry(session) {
+  if (session !== current || closed) return;
+  releaseSession(session);
+  const now = performance.now();
+  deadline ??= now + 24000;
+  if (now >= deadline) return end('viewer_disconnected');
+  report('reconnecting');
+  retryTimer = setTimeout(connect, redialDelay(attempts++));
+}
+
+function markPainted(session, width, height, codec) {
+  if (session !== current || document.hidden) return;
+  const first = !session.live;
+  session.live = true;
+  session.codec = codec;
+  attempts = 0;
+  deadline = null;
+  surface.style.visibility = '';
+  controls.size(width, height);
+  if (first) {
+    controls.setLive(true);
+    report('frame', { width, height, codec });
+  }
+}
+
+function handleDecoderFailure(session, failedCodec) {
+  if (session !== current || session.switching) return;
+  if (failedCodec === 'jpeg') {
+    end('decoder_unavailable');
+    return;
+  }
+  session.switching = true;
+  sessionCodecs = sessionCodecs.filter((c) => c !== failedCodec);
+  sendJson({ type: 'fallback', failedCodec });
+  report('notice', { code: 'decoder_fallback' });
+}
+
+function createVideo(session) {
+  return new MultiCodecVideoStream(surface, {
+    paused: () => document.hidden || current !== session,
+    requestKeyframe: () => {
+      if (current === session) sendRaw(keyframeRequest());
+    },
+    ack: (frameId, decodeMs) => {
+      if (current === session) sendRaw(frameAck(frameId, decodeMs));
+    },
+    onSize: (w, h) => {
+      controls.size(w, h);
+      sendJson({ type: 'presented', width: w, height: h });
+    },
+    onPainted: (w, h, codec) => {
+      session.switching = false;
+      markPainted(session, w, h, codec);
+    },
+    onDecoderFailed: (codec) => handleDecoderFailure(session, codec),
+  });
+}
+
+function onBinary(session, buffer) {
+  if (!session.accepted || buffer.byteLength < 4) return;
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+  if (bytes[0] === PKT_AUDIO_OPUS) {
+    sound.receive(view, bytes);
+    return;
+  }
+  if (bytes[0] === PKT_VIDEO && bytes.length > VIDEO_HEADER_LEN) {
+    const header = readVideoHeader(view);
+    const payload = bytes.subarray(VIDEO_HEADER_LEN);
+    void session.video.onFrame(header, payload);
+  }
+}
+
+function onText(session, msg) {
+  switch (msg.type) {
+    case 'hello':
+      if (msg.protocol !== 2 || session.accepted) return end('unsupported_protocol');
+      session.accepted = true;
+      session.hello = msg;
+      session.codec = msg.codec;
+      session.video = createVideo(session);
+      controls.setup(msg);
+      sound.enable(Boolean(msg.audio) && (audioPref ?? true) && !document.hidden);
+      if (qualityPref) sendJson(qualityPref);
+      if (codecPref) sendJson({ type: 'codec', codec: codecPref });
+      if (displayPref != null) sendJson({ type: 'display', id: displayPref });
+      if (audioPref === false) sendJson({ type: 'audio', enabled: false });
+      if (document.hidden) sendJson({ type: 'paused', paused: true });
+      report('ready', {
+        platform: msg.platform,
+        viewOnly: Boolean(msg.viewOnly),
+        audio: Boolean(msg.audio),
+        nativeTouch: Boolean(msg.nativeTouch),
+        engine: msg.engine || 'rustdesk',
+        codecs: msg.codecs || [],
+      });
+      if (msg.layout) {
+        report('layout', {
+          active: msg.layout.active,
+          displays: msg.layout.displays || [],
+          missing: false,
+        });
+      }
+      break;
+    case 'layout':
+      if (session.hello) session.hello.layout = { active: msg.active, displays: msg.displays || [] };
+      session.video?.release();
+      report('layout', { active: msg.active, displays: msg.displays || [], missing: false });
+      break;
+    case 'stats': {
+      const s = msg.stats;
+      if (!statLine.classList.contains('hidden') && s && s.width > 0 && s.height > 0) {
+        const hw = s.hardwareEncoder ? 'HW' : 'SW';
+        statLine.textContent =
+          `${s.width}×${s.height}  ${String(s.codec || '').toUpperCase()} ${hw}  ` +
+          `${Math.round(s.fps)} FPS  ${s.bitrateKbps}/${s.targetKbps} kbps  ${s.rttMs} ms RTT\n` +
+          `↑ ${Math.round(s.encodeMs)} ms  ↓ ${Math.round(s.decodeMs)} ms  ` +
+          `${s.framesDropped} / ${s.framesEncoded}  (RustDesk)`;
+      }
+      report('stats', { stats: s });
+      break;
+    }
+    case 'notice':
+      if (msg.code === 'audio_unavailable') sound.enable(false);
+      report('notice', { code: msg.code });
+      break;
+    case 'clipboard':
+      report('clipboard', { text: msg.text, imagePngBase64: msg.imagePngBase64 });
+      break;
+    case 'fileList':
+      renderFileList(msg.path, msg.entries);
+      break;
+    case 'fileProgress': {
+      const kb = Math.round((Number(msg.finishedSize) || 0) / 1024);
+      const spd = Math.round((Number(msg.speed) || 0) / 1024);
+      setFilesStatus(`Transferring… ${kb} KB (${spd} KB/s)`);
+      break;
+    }
+    case 'fileDone':
+      setFilesStatus('Transfer complete');
+      if (filesDrawer && !filesDrawer.classList.contains('hidden')) requestFileList(remoteDirPath);
+      break;
+    case 'fileError':
+      setFilesStatus(`Transfer error: ${msg.error || 'failed'}`);
+      break;
+    case 'inputReset':
+      finishPaste(false);
+      controls.release();
+      break;
+    case 'error':
+      if (['viewer_busy', 'send_timeout', 'viewer_disconnected'].includes(msg.code)) {
+        retry(session);
+      } else {
+        end(msg.code);
+      }
+      break;
+  }
+}
+
+function startupSample() {
+  const entries = performance.getEntriesByType?.('resource')?.filter(
+    (r) => r.name.startsWith(location.origin + '/') && r.encodedBodySize > 0 && r.responseStart > 0
+  );
+  if (!entries?.length) return {};
+  const largest = entries.reduce((a, b) => (a.encodedBodySize > b.encodedBodySize ? a : b));
+  return {
+    loadedBytes: largest.encodedBodySize,
+    loadedMs: Math.max(1, Math.round(largest.responseEnd - largest.responseStart)),
+  };
+}
+
+function connect() {
+  if (closed) return;
+  if (deadline != null && performance.now() >= deadline) return end('viewer_disconnected');
+  const ws = new WebSocket(`ws://${location.host}/stream`);
+  ws.binaryType = 'arraybuffer';
+  const session = (current = {
+    ws,
+    last: performance.now(),
+    live: false,
+    accepted: false,
+    switching: false,
+    codec: 'vp9',
+    video: null,
+    hello: null,
+  });
+  ws.onopen = () => {
+    if (session !== current) return ws.close();
+    ws.send(JSON.stringify({
+      type: 'hello',
+      protocol: 2,
+      token,
+      codecs: sessionCodecs,
+      preferredCodec: codecPref || undefined,
+      macKeyboard: /Macintosh|Mac OS X/.test(navigator.userAgent),
+      nativeTouch: navigator.maxTouchPoints > 0,
+      ...pixels(),
+      ...startupSample(),
+    }));
+  };
+  ws.onmessage = (event) => {
+    if (session !== current) return;
+    session.last = performance.now();
+    if (typeof event.data === 'string') {
+      try { onText(session, JSON.parse(event.data)); } catch {}
+    } else {
+      onBinary(session, event.data);
+    }
+  };
+  ws.onclose = () => retry(session);
+}
+
+const watchdog = setInterval(() => {
+  if (!current || closed) return;
+  if (document.hidden && current.accepted && deadline == null) return;
+  const now = performance.now();
+  if (deadline != null && now >= deadline) return end('viewer_disconnected');
+  if (now - current.last > 12000) return retry(current);
+  current.video?.checkStall();
+}, 400);
+
+document.addEventListener('visibilitychange', () => {
+  const paused = document.hidden;
+  if (paused && current) {
+    finishPaste(false);
+    controls.setLive(false);
+    current.live = false;
+  }
+  sound.enable(!paused && Boolean(current?.hello?.audio) && (audioPref ?? true));
+  sendJson({ type: 'paused', paused });
+  if (!paused) scheduleResize();
+});
+
+window.addEventListener('blur', () => finishPaste(false));
+window.addEventListener('pagehide', () => end());
+
+window.addEventListener('message', (event) => {
+  if (!isViewerMessage(event, window)) return;
+  let msg;
+  try { msg = typeof event.data === 'string' ? JSON.parse(event.data) : event.data; } catch { return; }
+  if (!msg || closed) return;
+  switch (msg.type) {
+    case 'pasteBarrier':
+      if (barrier !== Boolean(msg.enabled)) finishPaste(false);
+      barrier = Boolean(msg.enabled);
+      break;
+    case 'pasteReady':
+      if (awaitingPaste && msg.id === awaitingPaste.id) {
+        if (msg.ok !== true) report('notice', { code: 'clipboard_not_ready' });
+        finishPaste(msg.ok === true);
+      }
+      break;
+    case 'state':
+      if (current?.hello) {
+        report('ready', {
+          platform: current.hello.platform,
+          viewOnly: Boolean(current.hello.viewOnly),
+          audio: Boolean(current.hello.audio),
+          nativeTouch: Boolean(current.hello.nativeTouch),
+          engine: current.hello.engine || 'rustdesk',
+          codecs: current.hello.codecs || [],
+        });
+        if (current.hello.layout) {
+          report('layout', {
+            active: current.hello.layout.active,
+            displays: current.hello.layout.displays || [],
+            missing: false,
+          });
+        }
+        if (current.live) {
+          report('frame', { width: surface.width, height: surface.height, codec: current.codec });
+        }
+      }
+      break;
+    case 'stats':
+      statLine.classList.toggle('hidden', !msg.enabled);
+      break;
+    case 'quality':
+      qualityPref = msg;
+      sendJson(msg);
+      break;
+    case 'codec':
+      codecPref = msg.codec === 'auto' ? null : msg.codec;
+      sendJson({ type: 'codec', codec: msg.codec });
+      break;
+    case 'audio':
+      audioPref = Boolean(msg.enabled);
+      sound.enable(audioPref && Boolean(current?.hello?.audio) && !document.hidden);
+      sendJson({ type: 'audio', enabled: audioPref });
+      break;
+    case 'display':
+      if (Number.isInteger(msg.id)) {
+        displayPref = msg.id;
+        sendJson({ type: 'display', id: msg.id });
+      }
+      break;
+    case 'files':
+      openFilesDrawer(msg.visible);
+      break;
+    case 'clipboard':
+      sendJson({ type: 'clipboard', enabled: Boolean(msg.enabled) });
+      break;
+    case 'clipboardSet':
+      sendJson({ type: 'clipboardSet', text: msg.text, imagePngBase64: msg.imagePngBase64 });
+      break;
+    case 'close':
+      end();
+      break;
+    default:
+      controls.command(msg);
+  }
+});
+
+async function start() {
+  if (!/^[a-f0-9]{64}$/i.test(token)) return end('invalid_viewer_token');
+  const [codecs, opus] = await Promise.all([probeViewerCodecs(), decodesOpus()]);
+  sessionCodecs = codecs;
+  if (opus) sessionCodecs.push('opus');
+  connect();
+}
+
+start().catch(() => {
+  sessionCodecs = ['jpeg'];
+  connect();
+});

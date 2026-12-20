@@ -3037,6 +3037,15 @@ impl Connection<'_> {
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn try_start_cm_ipc(&mut self) {
+        if std::env::var_os("OPENBITFUN_RUSTDESK_NO_CM").is_some() {
+            if let Some(p) = self.start_cm_ipc_para.take() {
+                tokio::spawn(crate::ui_cm_interface::run_in_process_fs(
+                    p.rx_to_cm,
+                    p.tx_from_cm,
+                ));
+            }
+            return;
+        }
         if let Some(p) = self.start_cm_ipc_para.take() {
             tokio::spawn(async move {
                 #[cfg(windows)]
@@ -4209,7 +4218,18 @@ impl Connection<'_> {
                     }
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     Some(misc::Union::ChangeDisplayResolution(dr)) => {
-                        if !self.view_camera {
+                        if dr.display == -2 {
+                            // OpenBitFun adaptive stream ceiling (scales stream without touching OS display mode).
+                            if dr.resolution.width >= 640 && dr.resolution.height >= 360 {
+                                video_service::VIDEO_QOS
+                                    .lock()
+                                    .unwrap()
+                                    .set_max_resolution(
+                                        dr.resolution.width as usize,
+                                        dr.resolution.height as usize,
+                                    );
+                            }
+                        } else if !self.view_camera {
                             self.change_resolution(Some(dr.display as _), &dr.resolution);
                         }
                     }

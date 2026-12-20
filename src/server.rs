@@ -77,7 +77,7 @@ pub mod display_service;
 #[cfg(windows)]
 pub mod portable_service;
 mod service;
-mod video_qos;
+pub mod video_qos;
 pub mod video_service;
 
 #[cfg(all(target_os = "windows", feature = "flutter"))]

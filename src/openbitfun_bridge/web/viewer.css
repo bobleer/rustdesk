@@ -1,0 +1,105 @@
+:root { color-scheme: light dark; font-family: system-ui, -apple-system, sans-serif; }
+* { box-sizing: border-box; -webkit-user-select: none; user-select: none; }
+html, body, #screens, #screen {
+  width: 100%; height: 100%; margin: 0; padding: 0; overscroll-behavior: none; overflow: hidden;
+  background: transparent;
+}
+#screens { position: absolute; inset: 0; touch-action: none; transform-origin: top left; }
+#screen { display: block; object-fit: contain; touch-action: none; cursor: none; }
+#screen.local { cursor: default; }
+#key-sink {
+  position: fixed; left: 0; top: 0; height: 1px; width: 1px; padding: 0; border: none;
+  outline: none; opacity: 0; font-size: 16px; pointer-events: none;
+  -webkit-user-select: text; user-select: text;
+}
+#tp-cursor {
+  color: CanvasText; position: fixed; left: -2px; top: -2px;
+  transform-origin: 2px 2px; pointer-events: none; z-index: 5;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45));
+}
+#tp-cursor.down { color: Highlight; }
+#input-bar, #stats, #capture { position: fixed; z-index: 10; }
+#input-bar {
+  left: max(8px, env(safe-area-inset-left));
+  right: max(8px, env(safe-area-inset-right));
+  bottom: max(8px, env(safe-area-inset-bottom), var(--keyboard-bottom, 0px));
+  display: flex; justify-content: flex-end; align-items: flex-end; gap: 6px; pointer-events: none;
+}
+#keys, #mouse, #stats, #capture {
+  padding: 4px;
+  border: 1px solid color-mix(in srgb, CanvasText 16%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, Canvas 93%, transparent);
+  color: CanvasText;
+}
+#keys, #mouse, #key-strip { display: flex; gap: 4px; pointer-events: auto; }
+#keys { min-width: 0; max-width: 100%; }
+#key-strip { overflow-x: auto; touch-action: pan-x; scrollbar-width: none; }
+#key-strip button { flex-shrink: 0; padding-inline: 6px; }
+#key-strip button[aria-pressed="true"] {
+  position: sticky; z-index: 1; box-shadow: 0 0 0 2px Canvas;
+  min-width: var(--held-width, 42px); width: var(--held-width, 42px); padding-inline: 0;
+  background: CanvasText; color: Canvas; font-size: min(14px, calc(var(--held-width, 42px) / 2));
+}
+#key-strip::-webkit-scrollbar { display: none; }
+#key-page { min-width: 36px; font-size: 20px; }
+#mouse { flex-shrink: 0; }
+#keyboard-launcher {
+  position: absolute; bottom: 0; left: 0; pointer-events: auto;
+  width: 50px; height: 50px; border-radius: 12px; font-size: 22px;
+}
+#input-bar.android #keyboard-launcher { position: static; flex-shrink: 0; }
+@media (max-width: 472px), (max-width: 540px) and (min-height: 330px) {
+  #input-bar { flex-direction: column-reverse; align-items: flex-end; }
+}
+button {
+  min-width: 42px; height: 40px; background: ButtonFace; color: ButtonText;
+  border: none; border-radius: 8px; font: 500 14px system-ui, sans-serif;
+  -webkit-tap-highlight-color: transparent; white-space: nowrap; cursor: pointer;
+}
+#mouse button { touch-action: none; }
+button:active, button[aria-pressed="true"] { color: HighlightText; background: Highlight; }
+#capture { top: 12px; left: 50%; transform: translateX(-50%); }
+#stats {
+  left: max(8px, env(safe-area-inset-left)); top: 8px; padding: 6px 10px;
+  white-space: pre-line; max-width: calc(100vw - 16px);
+  font: 12px/1.35 ui-monospace, SFMono-Regular, monospace; pointer-events: none;
+}
+#files-drawer {
+  position: fixed; right: max(10px, env(safe-area-inset-right)); top: 10px; bottom: 68px;
+  width: min(420px, calc(100vw - 20px)); z-index: 20; display: flex; flex-direction: column;
+  border-radius: 12px; border: 1px solid color-mix(in srgb, CanvasText 18%, transparent);
+  background: color-mix(in srgb, Canvas 96%, transparent); color: CanvasText;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28); overflow: hidden;
+}
+.files-head {
+  display: flex; align-items: center; gap: 4px; padding: 8px;
+  border-bottom: 1px solid color-mix(in srgb, CanvasText 12%, transparent);
+}
+.files-head button, .files-upload-btn {
+  min-width: 32px; height: 32px; padding: 0 8px; font-size: 13px; border-radius: 7px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: ButtonFace; color: ButtonText; cursor: pointer;
+}
+#files-path {
+  flex: 1; min-width: 0; height: 32px; padding: 0 8px; border-radius: 7px;
+  border: 1px solid color-mix(in srgb, CanvasText 18%, transparent);
+  background: Canvas; color: CanvasText; font-size: 13px;
+  -webkit-user-select: text; user-select: text;
+}
+#files-status {
+  padding: 6px 10px; font-size: 12px;
+  border-bottom: 1px solid color-mix(in srgb, CanvasText 10%, transparent);
+}
+#files-list {
+  list-style: none; margin: 0; padding: 4px; overflow-y: auto; flex: 1;
+}
+#files-list li {
+  display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 7px;
+  font-size: 13px;
+}
+#files-list li:hover { background: color-mix(in srgb, CanvasText 7%, transparent); }
+#files-list .fname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+#files-list .fsize { font-size: 11px; opacity: 0.7; }
+#files-list .faction { min-width: 28px; height: 28px; font-size: 12px; padding: 0 6px; }
+.hidden, #stats:empty, .compact-input #stats { display: none !important; }

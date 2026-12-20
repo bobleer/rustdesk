@@ -98,6 +98,7 @@ pub struct Remote<T: InvokeUiSession> {
     elevation_requested: bool,
     peer_info: ParsedPeerInfo,
     video_threads: HashMap<usize, VideoThread>,
+    passthrough_frame_counts: HashMap<usize, usize>,
     last_auto_fps: Option<usize>,
     chroma: Arc<RwLock<Option<Chroma>>>,
     last_record_state: bool,
@@ -152,6 +153,7 @@ impl<T: InvokeUiSession> Remote<T> {
             elevation_requested: false,
             peer_info: Default::default(),
             video_threads: Default::default(),
+            passthrough_frame_counts: Default::default(),
             last_auto_fps: None,
             chroma: Default::default(),
             last_record_state: false,
@@ -395,13 +397,16 @@ impl<T: InvokeUiSession> Remote<T> {
                             speed = speed * 1000 / elapsed as usize;
                             let speed = format!("{:.2}kB/s", speed as f32 / 1024 as f32);
 
-                            let fps = self.video_threads.iter().map(|(k, v)| {
+                            let mut fps = self.video_threads.iter().map(|(k, v)| {
                                 // Correcting the inaccuracy of status_timer
                                 (k.clone(), (*v.frame_count.read().unwrap() as i32) * 1000 / elapsed as i32)
                             }).collect::<HashMap<usize, i32>>();
                             self.video_threads.iter().for_each(|(_, v)| {
                                 *v.frame_count.write().unwrap() = 0;
                             });
+                            for (k, count) in self.passthrough_frame_counts.drain() {
+                                fps.entry(k).or_insert((count as i32) * 1000 / elapsed as i32);
+                            }
                             self.fps_control(direct, fps.clone(), &mut peer).await;
                             let chroma = self.chroma.read().unwrap().clone();
                             let chroma = match chroma {
@@ -1733,6 +1738,10 @@ impl<T: InvokeUiSession> Remote<T> {
                     self.video_format = CodecFormat::from(&vf);
 
                     let display = vf.display as usize;
+                    if self.handler.ui_handler.on_encoded_video_frame(display, &vf) {
+                        *self.passthrough_frame_counts.entry(display).or_insert(0) += 1;
+                        return true;
+                    }
                     if !self.video_threads.contains_key(&display) {
                         self.new_video_thread(display);
                     }
@@ -1902,7 +1911,9 @@ impl<T: InvokeUiSession> Remote<T> {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         {
                             self.initial_clipboard_pending = false;
-                            update_clipboard(vec![cb], ClipboardSide::Client);
+                            if !self.handler.ui_handler.on_peer_clipboard(&cb) {
+                                update_clipboard(vec![cb], ClipboardSide::Client);
+                            }
                         }
                         #[cfg(target_os = "ios")]
                         {
@@ -1940,7 +1951,15 @@ impl<T: InvokeUiSession> Remote<T> {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         {
                             self.initial_clipboard_pending = false;
-                            update_clipboard(_mcb.clipboards, ClipboardSide::Client);
+                            let mut intercepted = false;
+                            for cb in &_mcb.clipboards {
+                                if self.handler.ui_handler.on_peer_clipboard(cb) {
+                                    intercepted = true;
+                                }
+                            }
+                            if !intercepted {
+                                update_clipboard(_mcb.clipboards, ClipboardSide::Client);
+                            }
                         }
                         #[cfg(target_os = "ios")]
                         {
@@ -2508,6 +2527,9 @@ impl<T: InvokeUiSession> Remote<T> {
                 }
                 Some(message::Union::AudioFrame(frame)) => {
                     if !self.handler.lc.read().unwrap().disable_audio.v {
+                        if self.handler.ui_handler.on_encoded_audio_frame(&frame) {
+                            return true;
+                        }
                         self.audio_sender
                             .send(MediaData::AudioFrame(Box::new(frame)))
                             .ok();

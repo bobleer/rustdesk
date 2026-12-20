@@ -1,0 +1,43 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>OpenBitFun Remote Desktop (RustDesk)</title>
+<link rel="stylesheet" href="/viewer.css">
+<link rel="modulepreload" href="/proto.js">
+<link rel="modulepreload" href="/video-stream.js">
+<link rel="modulepreload" href="/sound.js">
+<link rel="modulepreload" href="/input.js">
+<link rel="modulepreload" href="/controls.js">
+<script type="module" src="/viewer.js"></script>
+</head>
+<body>
+<div id="screens"><canvas id="screen" data-stream="0"></canvas></div>
+<svg id="tp-cursor" class="hidden" width="24" height="28" viewBox="0 0 24 28" aria-hidden="true">
+  <path d="M2 2 21 16 12 17 7 25Z" fill="currentColor" stroke="Canvas" stroke-width="2" stroke-linejoin="round"/>
+</svg>
+<textarea id="key-sink" aria-label="Keyboard" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" inputmode="none"></textarea>
+<div id="input-bar">
+  <div id="keys" class="hidden"></div>
+  <div id="mouse" class="hidden"></div>
+</div>
+<button type="button" id="capture" class="hidden" aria-label="Capture pointer">◎</button>
+<output id="stats" class="hidden"></output>
+<aside id="files-drawer" class="hidden" aria-label="File Transfer">
+  <header class="files-head">
+    <button type="button" id="files-up" title="Up">↑</button>
+    <input type="text" id="files-path" aria-label="Remote path" placeholder="~">
+    <button type="button" id="files-refresh" title="Refresh">↻</button>
+    <label class="files-upload-btn" title="Upload file">
+      ⬆ Upload
+      <input type="file" id="files-upload-input" hidden>
+    </label>
+    <button type="button" id="files-close" title="Close">✕</button>
+  </header>
+  <div id="files-status" class="hidden"></div>
+  <ul id="files-list"></ul>
+</aside>
+</body>
+</html>

@@ -291,6 +291,9 @@ struct DisplayData {
 pub struct VideoQoS {
     fps: u32,
     ratio: f32,
+    max_resolution: Option<(usize, usize)>,
+    adaptive_scale_tier: usize,
+    last_scale_change: Instant,
     users: HashMap<i32, UserData>,
     displays: HashMap<String, DisplayData>,
     bitrate_store: u32,
@@ -306,6 +309,9 @@ impl Default for VideoQoS {
         VideoQoS {
             fps: FPS,
             ratio: BR_BALANCED,
+            max_resolution: None,
+            adaptive_scale_tier: 0,
+            last_scale_change: Instant::now(),
             users: Default::default(),
             displays: Default::default(),
             bitrate_store: 0,
@@ -315,6 +321,76 @@ impl Default for VideoQoS {
             #[cfg(test)]
             test_now: None,
         }
+    }
+}
+
+const ADAPTIVE_SCALE_TIERS: &[f32] = &[1.0, 0.85, 0.75, 0.60, 0.50];
+
+impl VideoQoS {
+    pub fn set_max_resolution(&mut self, max_w: usize, max_h: usize) {
+        if max_w >= 640 && max_h >= 360 {
+            self.max_resolution = Some((max_w, max_h));
+        } else {
+            self.max_resolution = None;
+        }
+    }
+
+    /// Compute adaptive even-aligned encode dimensions from RustDesk's real
+    /// `VideoQoS::ratio()` and optional viewer ceiling (`max_resolution`).
+    pub fn adaptive_dimensions(&mut self, capture_w: usize, capture_h: usize) -> (usize, usize) {
+        let cap_w = capture_w.max(2);
+        let cap_h = capture_h.max(2);
+        let desired_tier = if !self.in_vbr_state() {
+            0
+        } else if self.ratio < 0.16 {
+            4
+        } else if self.ratio < 0.24 {
+            3
+        } else if self.ratio < 0.36 {
+            2
+        } else if self.ratio < 0.50 {
+            1
+        } else {
+            0
+        };
+        let cooldown = if desired_tier > self.adaptive_scale_tier {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_secs(5)
+        };
+        if desired_tier != self.adaptive_scale_tier
+            && self.since(self.last_scale_change) >= cooldown
+        {
+            if desired_tier > self.adaptive_scale_tier {
+                self.adaptive_scale_tier = (self.adaptive_scale_tier + 1).min(ADAPTIVE_SCALE_TIERS.len() - 1);
+            } else {
+                self.adaptive_scale_tier = self.adaptive_scale_tier.saturating_sub(1);
+            }
+            self.last_scale_change = self.now();
+        }
+
+        let (limit_w, limit_h) = self.max_resolution.unwrap_or((cap_w, cap_h));
+        let fit = (limit_w as f64 / cap_w as f64)
+            .min(limit_h as f64 / cap_h as f64)
+            .min(1.0);
+        let scale = fit * (ADAPTIVE_SCALE_TIERS[self.adaptive_scale_tier] as f64);
+        let mut w = ((cap_w as f64) * scale).round() as usize;
+        let mut h = ((cap_h as f64) * scale).round() as usize;
+        if w < 640 && cap_w >= 640 {
+            let r = 640.0 / cap_w as f64;
+            w = 640;
+            h = ((cap_h as f64) * r).round() as usize;
+        }
+        if h < 360 && cap_h >= 360 {
+            let r = 360.0 / cap_h as f64;
+            h = 360;
+            w = ((cap_w as f64) * r).round() as usize;
+        }
+        ((w & !1).max(2), (h & !1).max(2))
+    }
+
+    pub fn adaptive_scale_tier(&self) -> usize {
+        self.adaptive_scale_tier
     }
 }
 
