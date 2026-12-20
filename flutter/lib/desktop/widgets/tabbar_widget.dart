@@ -647,7 +647,8 @@ class _DesktopTabState extends State<DesktopTab>
                           width: 78,
                         )),
                     Offstage(
-                      offstage: kUseCompatibleUiMode || isMacOS,
+                      offstage:
+                          kUseCompatibleUiMode || isMacOS || kOpenBitFunSession,
                       child: Row(children: [
                         Offstage(
                           offstage: !showLogo,
@@ -1112,6 +1113,8 @@ class _TabState extends State<_Tab> with RestorationMixin {
                   : widget.label.value,
               textAlign: TextAlign.center,
               style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: isSelected ? FontWeight.w500 : FontWeight.w400,
                   color: isSelected
                       ? MyTheme.tabbar(context).selectedTextColor
                       : MyTheme.tabbar(context).unSelectedTextColor),
@@ -1164,7 +1167,22 @@ class _TabState extends State<_Tab> with RestorationMixin {
     bool isSelected = widget.index == widget.selected;
     bool showDivider =
         widget.index != widget.selected - 1 && widget.index != widget.selected;
+    final bool isSingleSessionHeader = kOpenBitFunSession &&
+        !widget.closable &&
+        (widget.tabType == DesktopTabType.remoteScreen ||
+            widget.tabType == DesktopTabType.fileTransfer);
     RxBool hover = restoreHover.value.obs;
+    if (isSingleSessionHeader) {
+      return SizedBox(
+        height: _showTabBarBottomDivider(widget.tabType)
+            ? _kTabBarHeight - 1
+            : _kTabBarHeight,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [_buildTabContent()],
+        ),
+      ).paddingOnly(left: isMacOS ? 6 : 12, right: 8);
+    }
     return Ink(
       child: InkWell(
         onHover: (value) {
@@ -1308,7 +1326,7 @@ class _ActionIconState extends State<ActionIcon> {
         onTapDown: widget.onTapDown,
         child: SizedBox(
           height: widget.boxSize,
-          width: widget.boxSize,
+          width: isMacOS ? widget.boxSize : 42,
           child: widget.onTap == null
               ? Icon(
                   widget.icon,
@@ -1448,7 +1466,10 @@ class _TabDropDownButtonState extends State<_TabDropDownButton> {
 }
 
 bool _showTabBarBottomDivider(DesktopTabType tabType) {
-  return tabType == DesktopTabType.main || tabType == DesktopTabType.install;
+  return tabType == DesktopTabType.main ||
+      tabType == DesktopTabType.install ||
+      tabType == DesktopTabType.remoteScreen ||
+      tabType == DesktopTabType.fileTransfer;
 }
 
 class TabbarTheme extends ThemeExtension<TabbarTheme> {
@@ -1476,28 +1497,28 @@ class TabbarTheme extends ThemeExtension<TabbarTheme> {
       required this.selectedTabBackgroundColor});
 
   static const light = TabbarTheme(
-      selectedTabIconColor: MyTheme.accent,
-      unSelectedTabIconColor: Color.fromARGB(255, 162, 203, 241),
-      selectedTextColor: Colors.black,
-      unSelectedTextColor: Color.fromARGB(255, 112, 112, 112),
-      selectedIconColor: Color.fromARGB(255, 26, 26, 26),
-      unSelectedIconColor: Color.fromARGB(255, 96, 96, 96),
-      dividerColor: Color.fromARGB(255, 238, 238, 238),
-      hoverColor: Colors.white54,
-      closeHoverColor: Colors.white,
-      selectedTabBackgroundColor: Colors.white54);
+      selectedTabIconColor: MyTheme.accentSolidLight,
+      unSelectedTabIconColor: Color(0xFF5C6672),
+      selectedTextColor: Color(0xFF1F2023),
+      unSelectedTextColor: Color(0xFF5C6672),
+      selectedIconColor: Color(0xFF1F2023),
+      unSelectedIconColor: Color(0xFF4A4C52),
+      dividerColor: Color(0x14101A27),
+      hoverColor: Color(0x0D000000),
+      closeHoverColor: Color(0x14000000),
+      selectedTabBackgroundColor: Color(0xFFFFFFFF));
 
   static const dark = TabbarTheme(
       selectedTabIconColor: MyTheme.accent,
-      unSelectedTabIconColor: Color.fromARGB(255, 30, 65, 98),
-      selectedTextColor: Colors.white,
-      unSelectedTextColor: Color.fromARGB(255, 192, 192, 192),
-      selectedIconColor: Color.fromARGB(255, 192, 192, 192),
-      unSelectedIconColor: Color.fromARGB(255, 255, 255, 255),
-      dividerColor: Color.fromARGB(255, 64, 64, 64),
-      hoverColor: Colors.black26,
-      closeHoverColor: Colors.black,
-      selectedTabBackgroundColor: Colors.black26);
+      unSelectedTabIconColor: Color(0xFF9E9EA6),
+      selectedTextColor: Color(0xFFE8E8E8),
+      unSelectedTextColor: Color(0xFF9E9EA6),
+      selectedIconColor: Color(0xFFE8E8E8),
+      unSelectedIconColor: Color(0xFFB8B8BE),
+      dividerColor: Color(0x14FFFFFF),
+      hoverColor: Color(0x12FFFFFF),
+      closeHoverColor: Color(0x1FFFFFFF),
+      selectedTabBackgroundColor: Color(0xFF1C1C1F));
 
   @override
   ThemeExtension<TabbarTheme> copyWith({

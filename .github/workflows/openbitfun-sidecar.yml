@@ -75,7 +75,7 @@ jobs:
         run: |
           sudo apt-get -y update
           sudo apt-get install -y \
-            clang cmake curl gcc g++ git nasm ninja-build pkg-config python3-pip tar unzip wget zip \
+            clang cmake curl gcc g++ git nasm ninja-build patchelf pkg-config python3-pip tar unzip wget zip \
             libayatana-appindicator3-dev libasound2-dev libclang-dev libdrm-dev libgbm-dev \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
             libgtk-3-dev libpipewire-0.3-dev libpulse-dev \
@@ -348,6 +348,79 @@ jobs:
           else
             cp -a "flutter/build/linux/${{ matrix.job.flutter_arch }}/release/bundle/." "$STAGE/client/"
             test -x "$STAGE/client/rustdesk"
+
+            # Bundle non-core Linux multimedia/audio/input shared libraries (GStreamer,
+            # PulseAudio, Xtst, xkbcommon + transitive audio codecs) so `openbitfun-rustdesk`
+            # runs on minimal Linux installs without requiring extra apt packages.
+            mkdir -p "$STAGE/lib"
+            python3 - "$STAGE/openbitfun-rustdesk" "$STAGE/lib" <<'PY'
+          import os, re, shutil, subprocess, sys
+
+          binary, lib_dir = sys.argv[1], sys.argv[2]
+          # Bundle only multimedia/audio/input/codec libs that are commonly absent on minimal Linux;
+          # keep core OS/glibc/glib/X11/dbus/drm/systemd libs linked from the host system.
+          BUNDLE_PREFIXES = (
+              "libgstreamer-",
+              "libgstbase-",
+              "libgstapp-",
+              "libgstvideo-",
+              "libgstallocators-",
+              "libgstpbutils-",
+              "liborc-",
+              "libpulse",
+              "libXtst",
+              "libxkbcommon",
+              "libsndfile",
+              "libasyncns",
+              "libFLAC",
+              "libvorbis",
+              "libogg",
+              "libopus",
+              "libdw",
+              "libelf",
+              "libunwind",
+          )
+
+          def ldd_deps(path):
+              out = subprocess.check_output(["ldd", path], text=True, stderr=subprocess.STDOUT)
+              deps = {}
+              for line in out.splitlines():
+                  m = re.match(r"\s*(\S+)\s+=>\s+(\S+)\s+\(", line)
+                  if m and os.path.exists(m.group(2)):
+                      deps[m.group(1)] = os.path.realpath(m.group(2))
+              return deps
+
+          seen = set()
+          queue = [binary]
+          while queue:
+              cur = queue.pop(0)
+              for soname, real_path in ldd_deps(cur).items():
+                  if soname in seen:
+                      continue
+                  if any(soname.startswith(p) for p in BUNDLE_PREFIXES):
+                      seen.add(soname)
+                      dst = os.path.join(lib_dir, soname)
+                      shutil.copy2(real_path, dst)
+                      os.chmod(dst, 0o644)
+                      queue.append(dst)
+
+          print(f"Bundled {len(seen)} Linux runtime libs into {lib_dir}: {sorted(seen)}")
+          PY
+            patchelf --set-rpath '$ORIGIN/lib' "$STAGE/openbitfun-rustdesk"
+            for so in "$STAGE/lib"/*.so*; do
+              [ -f "$so" ] && patchelf --set-rpath '$ORIGIN' "$so"
+            done
+            if [ -f "$STAGE/client/lib/librustdesk.so" ]; then
+              patchelf --set-rpath '$ORIGIN:$ORIGIN/../../lib' "$STAGE/client/lib/librustdesk.so"
+            fi
+            echo "=== Verified ldd for staged openbitfun-rustdesk ==="
+            ldd "$STAGE/openbitfun-rustdesk"
+            if ldd "$STAGE/openbitfun-rustdesk" | grep -q "not found"; then
+              echo "Unresolved shared library in staged openbitfun-rustdesk!" >&2
+              exit 1
+            fi
+            "$STAGE/openbitfun-rustdesk" --version
+            "$STAGE/openbitfun-rustdesk" --probe
           fi
 
           cp LICENCE "$STAGE/LICENCE"

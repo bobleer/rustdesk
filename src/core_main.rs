@@ -798,6 +798,30 @@ fn init_openbitfun_flutter_session() {
     config::Config::set_option("enable-hwcodec".to_string(), "Y".to_string());
     config::Config::set_option("show-remote-cursor".to_string(), "Y".to_string());
     config::Config::set_option("allow-hide-cm".to_string(), "Y".to_string());
+    if let Ok(theme) = std::env::var("OPENBITFUN_RUSTDESK_THEME") {
+        let normalized = match theme.trim().to_ascii_lowercase().as_str() {
+            "dark" => Some("dark"),
+            "light" => Some("light"),
+            "system" => Some("system"),
+            _ => None,
+        };
+        if let Some(t) = normalized {
+            config::LocalConfig::set_option("theme".to_string(), t.to_string());
+        }
+    }
+    if let Ok(lang) = std::env::var("OPENBITFUN_RUSTDESK_LANG") {
+        let mapped = match lang.trim().to_ascii_lowercase().as_str() {
+            "zh-cn" | "zh_cn" | "zh-hans" | "cn" => Some("zh-cn"),
+            "zh-tw" | "zh_tw" | "zh-hk" | "zh-hant" | "tw" => Some("zh-tw"),
+            "en" | "en-us" | "en_us" | "en-gb" => Some("en"),
+            "ja" | "ja-jp" => Some("ja"),
+            "ko" | "ko-kr" => Some("ko"),
+            _ => None,
+        };
+        if let Some(l) = mapped {
+            config::LocalConfig::set_option("lang".to_string(), l.to_string());
+        }
+    }
     #[cfg(windows)]
     base::platform::windows::start_cpu_performance_monitor();
     if std::env::var("OPENBITFUN_RUSTDESK_WATCH_STDIN").ok().as_deref() == Some("1") {

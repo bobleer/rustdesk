@@ -9,7 +9,7 @@ export 'common/widgets/keyboard_shortcuts/shortcut_constants.dart';
 const int kMaxVirtualDisplayCount = 4;
 const int kAllVirtualDisplay = -1;
 
-const double kDesktopRemoteTabBarHeight = 28.0;
+const double kDesktopRemoteTabBarHeight = 36.0;
 const int kInvalidWindowId = -1;
 const int kMainWindowId = 0;
 
@@ -291,7 +291,7 @@ const String kMsgboxTextWaitingForImage = 'Connected, waiting for image...';
 const String kEnvPortableExecutable = "RUSTDESK_APPNAME";
 
 const Color kColorWarn = Color.fromARGB(255, 245, 133, 59);
-const Color kColorCanvas = Colors.black;
+const Color kColorCanvas = Color(0xFF111113);
 
 const int kMobileDefaultDisplayWidth = 720;
 const int kMobileDefaultDisplayHeight = 1280;

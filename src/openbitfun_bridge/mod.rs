@@ -28,28 +28,18 @@ pub fn emit_event(event: &Event) {
 
 pub fn run_cli() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        Some("--version") => {
-            println!("openbitfun-rustdesk {} ({})", crate::VERSION, ENGINE_NAME);
-            return Ok(());
-        }
-        Some("--probe") => {
-            let result = probe::run_probe(false, false);
-            println!("{}", serde_json::to_string(&result)?);
-            return Ok(());
-        }
-        Some("--request-screen") => {
-            let result = probe::run_probe(true, false);
-            println!("{}", serde_json::to_string(&result)?);
-            return Ok(());
-        }
-        Some("--request-input") => {
-            let result = probe::run_probe(false, true);
-            println!("{}", serde_json::to_string(&result)?);
-            return Ok(());
-        }
-        Some("--viewer") => return run_viewer_mode(),
-        _ => {}
+    let has_flag = |flag: &str| args.iter().any(|a| a == flag);
+    if has_flag("--version") {
+        println!("openbitfun-rustdesk {} ({})", crate::VERSION, ENGINE_NAME);
+        return Ok(());
+    }
+    if has_flag("--probe") || has_flag("--request-screen") || has_flag("--request-input") {
+        let result = probe::run_probe(has_flag("--request-screen"), has_flag("--request-input"));
+        println!("{}", serde_json::to_string(&result)?);
+        return Ok(());
+    }
+    if has_flag("--viewer") {
+        return run_viewer_mode();
     }
 
     run_host_mode()

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/main.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -38,9 +39,10 @@ class _FileManagerTabPageState extends State<FileManagerTabPage> {
     tabController.onRemoved = (_, id) => onRemoveId(id);
     tabController.add(TabInfo(
         key: params['id'],
-        label: params['id'],
-        selectedIcon: selectedIcon,
-        unselectedIcon: unselectedIcon,
+        label: kOpenBitFunTitle.isNotEmpty ? kOpenBitFunTitle : params['id'],
+        selectedIcon: kOpenBitFunSession ? null : selectedIcon,
+        unselectedIcon: kOpenBitFunSession ? null : unselectedIcon,
+        closable: !kOpenBitFunSession,
         onTabCloseButton: () async {
           if (await desktopTryShowTabAuditDialogCloseCancelled(
             id: params['id'],
@@ -112,12 +114,14 @@ class _FileManagerTabPageState extends State<FileManagerTabPage> {
   @override
   Widget build(BuildContext context) {
     final child = Scaffold(
-        backgroundColor: Theme.of(context).cardColor,
+        backgroundColor: Theme.of(context).colorScheme.background,
         body: DesktopTab(
           controller: tabController,
           onWindowCloseButton: handleWindowCloseButton,
-          tail: const AddButton(),
-          selectedBorderColor: MyTheme.accent,
+          tail: kOpenBitFunSession ? null : const AddButton(),
+          selectedBorderColor: kOpenBitFunSession ? null : MyTheme.accent,
+          selectedTabBackgroundColor:
+              kOpenBitFunSession ? Colors.transparent : null,
           labelGetter: DesktopTab.tablabelGetter,
         ));
     final tabWidget = isLinux

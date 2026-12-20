@@ -79,8 +79,9 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       tabController.add(TabInfo(
         key: peerId!,
         label: kOpenBitFunTitle.isNotEmpty ? kOpenBitFunTitle : peerId!,
-        selectedIcon: selectedIcon,
-        unselectedIcon: unselectedIcon,
+        selectedIcon: kOpenBitFunSession ? null : selectedIcon,
+        unselectedIcon: kOpenBitFunSession ? null : unselectedIcon,
+        closable: !kOpenBitFunSession,
         onTabCloseButton: () async {
           if (await desktopTryShowTabAuditDialogCloseCancelled(
             id: peerId!,
@@ -144,12 +145,30 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
             if (!kOpenBitFunSession) const AddButton(),
           ],
         ),
-        selectedBorderColor: MyTheme.accent,
+        selectedBorderColor: kOpenBitFunSession ? null : MyTheme.accent,
+        selectedTabBackgroundColor:
+            kOpenBitFunSession ? Colors.transparent : null,
         pageViewBuilder: (pageView) => pageView,
         labelGetter: DesktopTab.tablabelGetter,
         tabBuilder: (key, icon, label, themeConf) => Obx(() {
           final connectionType = ConnectionTypeState.find(key);
           if (!connectionType.isValid()) {
+            if (kOpenBitFunSession) {
+              return Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Container(
+                    width: 7,
+                    height: 7,
+                    decoration: const BoxDecoration(
+                      color: Color(0xFF9E9EA6),
+                      shape: BoxShape.circle,
+                    ),
+                  ).paddingOnly(right: 8),
+                  label,
+                ],
+              );
+            }
             return Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
@@ -177,23 +196,43 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
               msgFingerprint += fingerprint;
             }
 
-            final tab = Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                icon,
-                Tooltip(
-                  message: '$msgConn\n$msgFingerprint',
-                  child: SvgPicture.asset(
-                    'assets/${connectionType.secure.value}${connectionType.direct.value}.svg',
-                    width: themeConf.iconSize,
-                    height: themeConf.iconSize,
-                  ).paddingOnly(right: 5),
-                ),
-                label,
-                unreadMessageCountBuilder(UnreadChatCountState.find(key))
-                    .marginOnly(left: 4),
-              ],
-            );
+            final tab = kOpenBitFunSession
+                ? Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Tooltip(
+                        message: '$msgConn\n$msgFingerprint',
+                        child: Container(
+                          width: 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                            color: secure
+                                ? const Color(0xFF5FC178)
+                                : const Color(0xFFFF930F),
+                            shape: BoxShape.circle,
+                          ),
+                        ).paddingOnly(right: 8),
+                      ),
+                      label,
+                    ],
+                  )
+                : Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      icon,
+                      Tooltip(
+                        message: '$msgConn\n$msgFingerprint',
+                        child: SvgPicture.asset(
+                          'assets/${connectionType.secure.value}${connectionType.direct.value}.svg',
+                          width: themeConf.iconSize,
+                          height: themeConf.iconSize,
+                        ).paddingOnly(right: 5),
+                      ),
+                      label,
+                      unreadMessageCountBuilder(UnreadChatCountState.find(key))
+                          .marginOnly(left: 4),
+                    ],
+                  );
 
             return Listener(
               onPointerDown: (e) {

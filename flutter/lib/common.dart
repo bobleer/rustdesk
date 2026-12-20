@@ -168,31 +168,31 @@ class ColorThemeExtension extends ThemeExtension<ColorThemeExtension> {
   final Color? divider;
 
   static final light = ColorThemeExtension(
-    border: Color(0xFFCCCCCC),
-    border2: Color(0xFFBBBBBB),
-    border3: Colors.black26,
-    highlight: Color(0xFFE5E5E5),
-    drag_indicator: Colors.grey[800],
-    shadow: Colors.black,
-    errorBannerBg: Color(0xFFFDEEEB),
-    me: Colors.green,
-    toastBg: Colors.black.withOpacity(0.6),
-    toastText: Colors.white,
-    divider: Colors.black38,
+    border: const Color(0x1C101A27),
+    border2: const Color(0x2E101A27),
+    border3: const Color(0x1E101A27),
+    highlight: const Color(0x0D000000),
+    drag_indicator: const Color(0xFF5C6672),
+    shadow: const Color(0x26101A27),
+    errorBannerBg: const Color(0x14EC221F),
+    me: const Color(0xFF16A34A),
+    toastBg: const Color(0xEB1F2023),
+    toastText: const Color(0xFFFFFFFF),
+    divider: const Color(0x14101A27),
   );
 
   static final dark = ColorThemeExtension(
-    border: Color(0xFF555555),
-    border2: Color(0xFFE5E5E5),
-    border3: Colors.white24,
-    highlight: Color(0xFF3F3F3F),
-    drag_indicator: Colors.grey,
-    shadow: Colors.grey,
-    errorBannerBg: Color(0xFF470F2D),
-    me: Colors.greenAccent,
-    toastBg: Colors.white.withOpacity(0.6),
-    toastText: Colors.black,
-    divider: Colors.white38,
+    border: const Color(0x1FFFFFFF),
+    border2: const Color(0x33FFFFFF),
+    border3: const Color(0x1FFFFFFF),
+    highlight: const Color(0x12FFFFFF),
+    drag_indicator: const Color(0xFF9E9EA6),
+    shadow: const Color(0x80000000),
+    errorBannerBg: const Color(0x24EC221F),
+    me: const Color(0xFF5FC178),
+    toastBg: const Color(0xF226262A),
+    toastText: const Color(0xFFE8E8E8),
+    divider: const Color(0x14FFFFFF),
   );
 
   @override
@@ -249,18 +249,20 @@ class ColorThemeExtension extends ThemeExtension<ColorThemeExtension> {
 class MyTheme {
   MyTheme._();
 
-  static const Color grayBg = Color(0xFFEFEFF2);
-  static const Color accent = Color(0xFF0071FF);
-  static const Color accent50 = Color(0x770071FF);
-  static const Color accent80 = Color(0xAA0071FF);
-  static const Color canvasColor = Color(0xFF212121);
-  static const Color border = Color(0xFFCCCCCC);
-  static const Color idColor = Color(0xFF00B6F0);
-  static const Color darkGray = Color.fromARGB(255, 148, 148, 148);
-  static const Color cmIdColor = Color(0xFF21790B);
-  static const Color dark = Colors.black87;
-  static const Color button = Color(0xFF2C8CFF);
-  static const Color hoverBorder = Color(0xFF999999);
+  static const Color grayBg = Color(0xFFF3F3F5);
+  static const Color accent = Color(0xFF3FB6C4);
+  static const Color accent50 = Color(0x7F3FB6C4);
+  static const Color accent80 = Color(0xCC3FB6C4);
+  static const Color accentSolidLight = Color(0xFF08798A);
+  static const Color accentSolidDark = Color(0xFF0B7D8D);
+  static const Color canvasColor = Color(0xFF1C1C1F);
+  static const Color border = Color(0x1F101A27);
+  static const Color idColor = Color(0xFF3FB6C4);
+  static const Color darkGray = Color(0xFF9E9EA6);
+  static const Color cmIdColor = Color(0xFF5FC178);
+  static const Color dark = Color(0xFF1F2023);
+  static const Color button = Color(0xFF0B7D8D);
+  static const Color hoverBorder = Color(0x33FFFFFF);
 
   // ListTile
   static const ListTileThemeData listTileTheme = ListTileThemeData(
@@ -273,20 +275,38 @@ class MyTheme {
 
   static SwitchThemeData switchTheme() {
     return SwitchThemeData(
-        splashRadius: (isDesktop || isWebDesktop) ? 0 : kRadialReactionRadius);
+      splashRadius: (isDesktop || isWebDesktop) ? 0 : kRadialReactionRadius,
+      thumbColor: MaterialStateProperty.resolveWith((states) =>
+          states.contains(MaterialState.selected)
+              ? Colors.white
+              : const Color(0xFFD4D4D8)),
+      trackColor: MaterialStateProperty.resolveWith((states) =>
+          states.contains(MaterialState.selected)
+              ? accentSolidDark
+              : const Color(0xFF4A4A50)),
+    );
   }
 
   static RadioThemeData radioTheme() {
     return RadioThemeData(
-        splashRadius: (isDesktop || isWebDesktop) ? 0 : kRadialReactionRadius);
+      splashRadius: (isDesktop || isWebDesktop) ? 0 : kRadialReactionRadius,
+      fillColor: MaterialStateProperty.resolveWith((states) =>
+          states.contains(MaterialState.selected)
+              ? accent
+              : const Color(0xFF8E8E96)),
+    );
   }
 
   // Checkbox
-  static const CheckboxThemeData checkboxTheme = CheckboxThemeData(
+  static final CheckboxThemeData checkboxTheme = CheckboxThemeData(
     splashRadius: 0,
-    shape: RoundedRectangleBorder(
+    fillColor: MaterialStateProperty.resolveWith((states) =>
+        states.contains(MaterialState.selected) ? accentSolidDark : null),
+    checkColor: MaterialStateProperty.all(Colors.white),
+    side: const BorderSide(color: Color(0xFF7A7A84), width: 1.2),
+    shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.all(
-        Radius.circular(5),
+        Radius.circular(4),
       ),
     ),
   );
@@ -309,7 +329,18 @@ class MyTheme {
   //tooltip
   static TooltipThemeData tooltipTheme() {
     return TooltipThemeData(
-      waitDuration: Duration(seconds: 1, milliseconds: 500),
+      waitDuration: const Duration(milliseconds: 500),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      textStyle: const TextStyle(
+        fontSize: 12,
+        color: Color(0xFFE8E8E8),
+        fontWeight: FontWeight.w400,
+      ),
+      decoration: BoxDecoration(
+        color: const Color(0xF226262A),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: const Color(0x1FFFFFFF), width: 1),
+      ),
     );
   }
 
@@ -345,27 +376,28 @@ class MyTheme {
       : EdgeInsets.only(left: dialogPadding / 3);
 
   static ScrollbarThemeData scrollbarTheme = ScrollbarThemeData(
-    thickness: MaterialStateProperty.all(6),
+    thickness: MaterialStateProperty.all(5),
+    radius: const Radius.circular(4),
     thumbColor: MaterialStateProperty.resolveWith<Color?>((states) {
       if (states.contains(MaterialState.dragged)) {
-        return Colors.grey[900];
+        return const Color(0x55101A27);
       } else if (states.contains(MaterialState.hovered)) {
-        return Colors.grey[700];
+        return const Color(0x3D101A27);
       } else {
-        return Colors.grey[500];
+        return const Color(0x26101A27);
       }
     }),
-    crossAxisMargin: 4,
+    crossAxisMargin: 3,
   );
 
   static ScrollbarThemeData scrollbarThemeDark = scrollbarTheme.copyWith(
     thumbColor: MaterialStateProperty.resolveWith<Color?>((states) {
       if (states.contains(MaterialState.dragged)) {
-        return Colors.grey[100];
+        return const Color(0x66FFFFFF);
       } else if (states.contains(MaterialState.hovered)) {
-        return Colors.grey[300];
+        return const Color(0x57FFFFFF);
       } else {
-        return Colors.grey[500];
+        return const Color(0x33FFFFFF);
       }
     }),
   );
@@ -374,45 +406,67 @@ class MyTheme {
     // https://stackoverflow.com/questions/77537315/after-upgrading-to-flutter-3-16-the-app-bar-background-color-button-size-and
     useMaterial3: false,
     brightness: Brightness.light,
-    hoverColor: Color.fromARGB(255, 224, 224, 224),
-    scaffoldBackgroundColor: Colors.white,
-    dialogBackgroundColor: Colors.white,
-    appBarTheme: AppBarTheme(
+    hoverColor: const Color(0x0D000000),
+    scaffoldBackgroundColor: const Color(0xFFFFFFFF),
+    dialogBackgroundColor: const Color(0xFFFFFFFF),
+    appBarTheme: const AppBarTheme(
       shadowColor: Colors.transparent,
+      backgroundColor: Color(0xFFF3F3F5),
+      foregroundColor: Color(0xFF1F2023),
     ),
     dialogTheme: DialogTheme(
-      elevation: 15,
+      elevation: 10,
+      backgroundColor: const Color(0xFFFFFFFF),
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18.0),
-        side: BorderSide(
+        borderRadius: BorderRadius.circular(12.0),
+        side: const BorderSide(
           width: 1,
-          color: grayBg,
+          color: Color(0x1C101A27),
         ),
       ),
     ),
     scrollbarTheme: scrollbarTheme,
     inputDecorationTheme: isDesktop
         ? InputDecorationTheme(
-            fillColor: grayBg,
+            fillColor: const Color(0xFFFFFFFF),
             filled: true,
             isDense: true,
             border: OutlineInputBorder(
               borderRadius: BorderRadius.circular(8),
+              borderSide: const BorderSide(color: Color(0x1C101A27)),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: const BorderSide(color: Color(0x1C101A27)),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: const BorderSide(color: accentSolidLight, width: 1.2),
             ),
           )
         : null,
     textTheme: const TextTheme(
-        titleLarge: TextStyle(fontSize: 19, color: Colors.black87),
-        titleSmall: TextStyle(fontSize: 14, color: Colors.black87),
-        bodySmall: TextStyle(fontSize: 12, color: Colors.black87, height: 1.25),
+        titleLarge: TextStyle(
+            fontSize: 17,
+            fontWeight: FontWeight.w600,
+            color: Color(0xFF1F2023)),
+        titleSmall: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w500,
+            color: Color(0xFF1F2023)),
+        bodySmall:
+            TextStyle(fontSize: 12, color: Color(0xFF5C6672), height: 1.3),
         bodyMedium:
-            TextStyle(fontSize: 14, color: Colors.black87, height: 1.25),
-        labelLarge: TextStyle(fontSize: 16.0, color: MyTheme.accent80)),
-    cardColor: grayBg,
-    hintColor: Color(0xFFAAAAAA),
+            TextStyle(fontSize: 13, color: Color(0xFF1F2023), height: 1.35),
+        labelLarge: TextStyle(
+            fontSize: 14.0,
+            fontWeight: FontWeight.w500,
+            color: accentSolidLight)),
+    cardColor: const Color(0xFFF8F8F9),
+    hintColor: const Color(0xFF5C6672),
     visualDensity: VisualDensity.adaptivePlatformDensity,
     tabBarTheme: const TabBarTheme(
-      labelColor: Colors.black87,
+      labelColor: Color(0xFF1F2023),
     ),
     tooltipTheme: tooltipTheme(),
     splashColor: (isDesktop || isWebDesktop) ? Colors.transparent : null,
@@ -422,121 +476,20 @@ class MyTheme {
         ? TextButtonThemeData(
             style: TextButton.styleFrom(
               splashFactory: NoSplash.splashFactory,
+              foregroundColor: const Color(0xFF1F2023),
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(18.0),
+                borderRadius: BorderRadius.circular(8.0),
               ),
             ),
           )
         : mobileTextButtonTheme,
     elevatedButtonTheme: ElevatedButtonThemeData(
       style: ElevatedButton.styleFrom(
-        backgroundColor: MyTheme.accent,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(8.0),
-        ),
-      ),
-    ),
-    outlinedButtonTheme: OutlinedButtonThemeData(
-      style: OutlinedButton.styleFrom(
-        backgroundColor: grayBg,
-        foregroundColor: Colors.black87,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(8.0),
-        ),
-      ),
-    ),
-    switchTheme: switchTheme(),
-    radioTheme: radioTheme(),
-    checkboxTheme: checkboxTheme,
-    listTileTheme: listTileTheme,
-    menuBarTheme: MenuBarThemeData(
-        style:
-            MenuStyle(backgroundColor: MaterialStatePropertyAll(Colors.white))),
-    colorScheme: ColorScheme.light(
-        primary: Colors.blue, secondary: accent, background: grayBg),
-    popupMenuTheme: PopupMenuThemeData(
-        color: Colors.white,
-        shape: RoundedRectangleBorder(
-          side: BorderSide(
-              color: (isDesktop || isWebDesktop)
-                  ? Color(0xFFECECEC)
-                  : Colors.transparent),
-          borderRadius: BorderRadius.all(Radius.circular(8.0)),
-        )),
-  ).copyWith(
-    extensions: <ThemeExtension<dynamic>>[
-      ColorThemeExtension.light,
-      TabbarTheme.light,
-    ],
-  );
-  static ThemeData darkTheme = ThemeData(
-    useMaterial3: false,
-    brightness: Brightness.dark,
-    hoverColor: Color.fromARGB(255, 45, 46, 53),
-    scaffoldBackgroundColor: Color(0xFF18191E),
-    dialogBackgroundColor: Color(0xFF18191E),
-    appBarTheme: AppBarTheme(
-      shadowColor: Colors.transparent,
-    ),
-    dialogTheme: DialogTheme(
-      elevation: 15,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18.0),
-        side: BorderSide(
-          width: 1,
-          color: Color(0xFF24252B),
-        ),
-      ),
-    ),
-    scrollbarTheme: scrollbarThemeDark,
-    inputDecorationTheme: (isDesktop || isWebDesktop)
-        ? InputDecorationTheme(
-            fillColor: Color(0xFF24252B),
-            filled: true,
-            isDense: true,
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(8),
-            ),
-          )
-        : null,
-    textTheme: const TextTheme(
-      titleLarge: TextStyle(fontSize: 19),
-      titleSmall: TextStyle(fontSize: 14),
-      bodySmall: TextStyle(fontSize: 12, height: 1.25),
-      bodyMedium: TextStyle(fontSize: 14, height: 1.25),
-      labelLarge: TextStyle(
-        fontSize: 16.0,
-        fontWeight: FontWeight.bold,
-        color: accent80,
-      ),
-    ),
-    cardColor: Color(0xFF24252B),
-    visualDensity: VisualDensity.adaptivePlatformDensity,
-    tabBarTheme: const TabBarTheme(
-      labelColor: Colors.white70,
-    ),
-    tooltipTheme: tooltipTheme(),
-    splashColor: (isDesktop || isWebDesktop) ? Colors.transparent : null,
-    highlightColor: (isDesktop || isWebDesktop) ? Colors.transparent : null,
-    splashFactory: (isDesktop || isWebDesktop) ? NoSplash.splashFactory : null,
-    textButtonTheme: (isDesktop || isWebDesktop)
-        ? TextButtonThemeData(
-            style: TextButton.styleFrom(
-              splashFactory: NoSplash.splashFactory,
-              disabledForegroundColor: Colors.white70,
-              foregroundColor: Colors.white70,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(18.0),
-              ),
-            ),
-          )
-        : mobileTextButtonTheme,
-    elevatedButtonTheme: ElevatedButtonThemeData(
-      style: ElevatedButton.styleFrom(
-        backgroundColor: MyTheme.accent,
+        elevation: 0,
+        backgroundColor: accentSolidLight,
         foregroundColor: Colors.white,
-        disabledForegroundColor: Colors.white70,
-        disabledBackgroundColor: Colors.white10,
+        minimumSize: const Size(72, 34),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(8.0),
         ),
@@ -544,10 +497,11 @@ class MyTheme {
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
-        backgroundColor: Color(0xFF24252B),
-        side: BorderSide(color: Colors.white12, width: 0.5),
-        disabledForegroundColor: Colors.white70,
-        foregroundColor: Colors.white70,
+        backgroundColor: const Color(0x0D000000),
+        foregroundColor: const Color(0xFF1F2023),
+        side: const BorderSide(color: Color(0x1C101A27), width: 1),
+        minimumSize: const Size(72, 34),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(8.0),
         ),
@@ -559,17 +513,155 @@ class MyTheme {
     listTileTheme: listTileTheme,
     menuBarTheme: MenuBarThemeData(
         style: MenuStyle(
-            backgroundColor: MaterialStatePropertyAll(Color(0xFF121212)))),
-    colorScheme: ColorScheme.dark(
-      primary: Colors.blue,
-      secondary: accent,
-      background: Color(0xFF24252B),
-    ),
+            backgroundColor:
+                MaterialStatePropertyAll(const Color(0xF5FFFFFF)))),
+    colorScheme: const ColorScheme.light(
+        primary: accentSolidLight,
+        secondary: accentSolidLight,
+        surface: Color(0xFFFFFFFF),
+        background: Color(0xFFF3F3F5)),
     popupMenuTheme: PopupMenuThemeData(
+        color: const Color(0xFFFFFFFF),
+        elevation: 8,
         shape: RoundedRectangleBorder(
-      side: BorderSide(color: Colors.white24),
-      borderRadius: BorderRadius.all(Radius.circular(8.0)),
-    )),
+          side: BorderSide(
+              color: (isDesktop || isWebDesktop)
+                  ? const Color(0x1E101A27)
+                  : Colors.transparent),
+          borderRadius: const BorderRadius.all(Radius.circular(10.0)),
+        )),
+  ).copyWith(
+    extensions: <ThemeExtension<dynamic>>[
+      ColorThemeExtension.light,
+      TabbarTheme.light,
+    ],
+  );
+  static ThemeData darkTheme = ThemeData(
+    useMaterial3: false,
+    brightness: Brightness.dark,
+    hoverColor: const Color(0x12FFFFFF),
+    scaffoldBackgroundColor: const Color(0xFF1C1C1F),
+    dialogBackgroundColor: const Color(0xFF26262A),
+    appBarTheme: const AppBarTheme(
+      shadowColor: Colors.transparent,
+      backgroundColor: Color(0xFF0E0E10),
+      foregroundColor: Color(0xFFE8E8E8),
+    ),
+    dialogTheme: DialogTheme(
+      elevation: 12,
+      backgroundColor: const Color(0xFF26262A),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12.0),
+        side: const BorderSide(
+          width: 1,
+          color: Color(0x1FFFFFFF),
+        ),
+      ),
+    ),
+    scrollbarTheme: scrollbarThemeDark,
+    inputDecorationTheme: (isDesktop || isWebDesktop)
+        ? InputDecorationTheme(
+            fillColor: const Color(0xFF1C1C1F),
+            filled: true,
+            isDense: true,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: const BorderSide(color: Color(0x1FFFFFFF)),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: const BorderSide(color: Color(0x1FFFFFFF)),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: const BorderSide(color: accent, width: 1.2),
+            ),
+          )
+        : null,
+    textTheme: const TextTheme(
+      titleLarge: TextStyle(
+          fontSize: 17, fontWeight: FontWeight.w600, color: Color(0xFFE8E8E8)),
+      titleSmall: TextStyle(
+          fontSize: 13, fontWeight: FontWeight.w500, color: Color(0xFFE8E8E8)),
+      bodySmall: TextStyle(fontSize: 12, color: Color(0xFF9E9EA6), height: 1.3),
+      bodyMedium:
+          TextStyle(fontSize: 13, color: Color(0xFFE8E8E8), height: 1.35),
+      labelLarge: TextStyle(
+        fontSize: 14.0,
+        fontWeight: FontWeight.w500,
+        color: accent,
+      ),
+    ),
+    cardColor: const Color(0xFF232327),
+    hintColor: const Color(0xFF9E9EA6),
+    visualDensity: VisualDensity.adaptivePlatformDensity,
+    tabBarTheme: const TabBarTheme(
+      labelColor: Color(0xFFE8E8E8),
+    ),
+    tooltipTheme: tooltipTheme(),
+    splashColor: (isDesktop || isWebDesktop) ? Colors.transparent : null,
+    highlightColor: (isDesktop || isWebDesktop) ? Colors.transparent : null,
+    splashFactory: (isDesktop || isWebDesktop) ? NoSplash.splashFactory : null,
+    textButtonTheme: (isDesktop || isWebDesktop)
+        ? TextButtonThemeData(
+            style: TextButton.styleFrom(
+              splashFactory: NoSplash.splashFactory,
+              disabledForegroundColor: const Color(0xFF7A7A84),
+              foregroundColor: const Color(0xFFE8E8E8),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8.0),
+              ),
+            ),
+          )
+        : mobileTextButtonTheme,
+    elevatedButtonTheme: ElevatedButtonThemeData(
+      style: ElevatedButton.styleFrom(
+        elevation: 0,
+        backgroundColor: accentSolidDark,
+        foregroundColor: Colors.white,
+        disabledForegroundColor: const Color(0xFF9E9EA6),
+        disabledBackgroundColor: const Color(0x14FFFFFF),
+        minimumSize: const Size(72, 34),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(8.0),
+        ),
+      ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        backgroundColor: const Color(0x12FFFFFF),
+        side: const BorderSide(color: Color(0x1FFFFFFF), width: 1),
+        disabledForegroundColor: const Color(0xFF7A7A84),
+        foregroundColor: const Color(0xFFE8E8E8),
+        minimumSize: const Size(72, 34),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(8.0),
+        ),
+      ),
+    ),
+    switchTheme: switchTheme(),
+    radioTheme: radioTheme(),
+    checkboxTheme: checkboxTheme,
+    listTileTheme: listTileTheme,
+    menuBarTheme: MenuBarThemeData(
+        style: MenuStyle(
+            backgroundColor:
+                MaterialStatePropertyAll(const Color(0xF0222226)))),
+    colorScheme: const ColorScheme.dark(
+      primary: accent,
+      secondary: accentSolidDark,
+      surface: Color(0xFF26262A),
+      background: Color(0xFF0E0E10),
+    ),
+    popupMenuTheme: const PopupMenuThemeData(
+        color: Color(0xFF26262A),
+        elevation: 10,
+        shape: RoundedRectangleBorder(
+          side: BorderSide(color: Color(0x1FFFFFFF)),
+          borderRadius: BorderRadius.all(Radius.circular(10.0)),
+        )),
   ).copyWith(
     extensions: <ThemeExtension<dynamic>>[
       ColorThemeExtension.dark,
@@ -908,23 +1000,32 @@ class OverlayDialogManager {
 
       return CustomAlertDialog(
         content: Container(
-            constraints: const BoxConstraints(maxWidth: 240),
+            constraints: const BoxConstraints(maxWidth: 260),
             child: Column(
                 mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  const SizedBox(height: 30),
-                  const Center(child: CircularProgressIndicator()),
-                  const SizedBox(height: 20),
+                  const SizedBox(height: 8),
+                  const SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.5,
+                      color: MyTheme.accent,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
                   Center(
                       child: Text(translate(text),
-                          style: const TextStyle(fontSize: 15))),
-                  const SizedBox(height: 20),
+                          style: const TextStyle(
+                              fontSize: 13, fontWeight: FontWeight.w500))),
+                  if (showCancel) const SizedBox(height: 16),
                   Offstage(
                       offstage: !showCancel,
                       child: Center(
                           child: (isDesktop || isWebDesktop)
-                              ? dialogButton('Cancel', onPressed: cancel)
+                              ? dialogButton('Cancel',
+                                  onPressed: cancel, isOutline: true)
                               : TextButton(
                                   style: flatButtonStyle,
                                   onPressed: cancel,
