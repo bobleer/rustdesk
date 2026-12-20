@@ -187,7 +187,7 @@ mod ffmpeg {
             ["User32", "bcrypt", "ole32", "advapi32"].to_vec()
         } else if target_os == "linux" {
             let mut v = ["drm", "X11", "stdc++"].to_vec();
-            if target_arch == "x86_64" {
+            if target_arch == "x86_64" || target_arch == "aarch64" {
                 v.push("z");
             }
             v
