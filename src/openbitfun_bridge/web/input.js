@@ -211,8 +211,7 @@ export function attachInput({
   }
 
   // ---- Desktop Pointer Events ----
-  const moveEvt = 'onpointerrawupdate' in window ? 'pointerrawupdate' : 'pointermove';
-  screens.addEventListener(moveEvt, (e) => {
+  screens.addEventListener('pointermove', (e) => {
     if (!live || viewOnly) return;
     if (e.pointerType === 'touch') {
       handleTouchMove(e);

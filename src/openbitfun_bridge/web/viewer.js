@@ -163,8 +163,20 @@ function finishPaste(ok) {
   pending.resolve(ok && pending.session === current && current?.live && !document.hidden);
 }
 
+let lastStats = null;
+function renderStats(s) {
+  if (!statLine.classList.contains('hidden') && s && s.width > 0 && s.height > 0) {
+    const hw = s.hardwareEncoder ? 'HW' : 'SW';
+    statLine.textContent =
+      `${s.width}×${s.height}  ${String(s.codec || '').toUpperCase()} ${hw}  ` +
+      `${Math.round(s.fps)} FPS  ${s.bitrateKbps}/${s.targetKbps} kbps  ${s.rttMs} ms RTT\n` +
+      `↑ ${Math.round(s.encodeMs)} ms  ↓ ${Math.round(s.decodeMs)} ms  ` +
+      `${s.framesDropped} / ${s.framesEncoded}  (RustDesk)`;
+  }
+}
+
 function preparePaste() {
-  if (!barrier) return Promise.resolve(true);
+  if (!barrier) return true;
   if (!current?.live || document.hidden || awaitingPaste) return Promise.resolve(false);
   return new Promise((resolve) => {
     const id = ++pasteSeq;
@@ -346,16 +358,9 @@ function onText(session, msg) {
       report('layout', { active: msg.active, displays: msg.displays || [], missing: false });
       break;
     case 'stats': {
-      const s = msg.stats;
-      if (!statLine.classList.contains('hidden') && s && s.width > 0 && s.height > 0) {
-        const hw = s.hardwareEncoder ? 'HW' : 'SW';
-        statLine.textContent =
-          `${s.width}×${s.height}  ${String(s.codec || '').toUpperCase()} ${hw}  ` +
-          `${Math.round(s.fps)} FPS  ${s.bitrateKbps}/${s.targetKbps} kbps  ${s.rttMs} ms RTT\n` +
-          `↑ ${Math.round(s.encodeMs)} ms  ↓ ${Math.round(s.decodeMs)} ms  ` +
-          `${s.framesDropped} / ${s.framesEncoded}  (RustDesk)`;
-      }
-      report('stats', { stats: s });
+      lastStats = msg.stats;
+      renderStats(lastStats);
+      report('stats', { stats: lastStats });
       break;
     }
     case 'notice':
@@ -512,6 +517,7 @@ window.addEventListener('message', (event) => {
       break;
     case 'stats':
       statLine.classList.toggle('hidden', !msg.enabled);
+      if (msg.enabled && lastStats) renderStats(lastStats);
       break;
     case 'quality':
       qualityPref = msg;

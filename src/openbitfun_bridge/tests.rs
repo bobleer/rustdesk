@@ -452,13 +452,69 @@ async fn live_rustdesk_server_and_viewer_bridge_end_to_end() {
     }
 
     // 5. Verify bidirectional clipboard message delivery over real RustDesk wire protocol!
+    #[cfg(target_os = "macos")]
+    let saved_clipboard = std::process::Command::new("pbpaste")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok());
+
+    let to_host_clip = format!("openbitfun-rd-to-host-{}", uuid::Uuid::new_v4().simple());
     ws.send(WsMessage::Text(
-        json!({ "type": "clipboardSet", "text": "openbitfun-rustdesk-clipboard-e2e" })
+        json!({ "type": "clipboardSet", "text": to_host_clip })
             .to_string()
             .into(),
     ))
     .await
     .unwrap();
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut received_on_host = false;
+        for _ in 0..30 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if let Ok(out) = std::process::Command::new("pbpaste").output() {
+                if String::from_utf8_lossy(&out.stdout) == to_host_clip {
+                    received_on_host = true;
+                    break;
+                }
+            }
+        }
+        assert!(received_on_host, "RustDesk server did not apply controller clipboardSet to host OS clipboard");
+
+        // Now verify Host OS -> Controller direction via real RustDesk clipboard_service!
+        let from_host_clip = format!("openbitfun-rd-from-host-{}", uuid::Uuid::new_v4().simple());
+        let mut pb = std::process::Command::new("pbcopy")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(pb.stdin.as_mut().unwrap(), from_host_clip.as_bytes()).unwrap();
+        let _ = pb.wait();
+
+        let mut received_on_controller = false;
+        let dl = tokio::time::Instant::now() + Duration::from_secs(6);
+        while tokio::time::Instant::now() < dl {
+            if let Ok(Some(Ok(WsMessage::Text(t)))) =
+                tokio::time::timeout(Duration::from_millis(400), ws.next()).await
+            {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) {
+                    if v["type"] == "clipboard" && v["text"] == from_host_clip {
+                        received_on_controller = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(orig) = saved_clipboard {
+            if let Ok(mut pb) = std::process::Command::new("pbcopy")
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+            {
+                let _ = std::io::Write::write_all(pb.stdin.as_mut().unwrap(), orig.as_bytes());
+                let _ = pb.wait();
+            }
+        }
+        assert!(received_on_controller, "Controller WS did not receive host OS clipboard change");
+    }
 
     // 6. Verify shortcuts & input commands do not error or close the session.
     ws.send(WsMessage::Text(
@@ -473,4 +529,36 @@ async fn live_rustdesk_server_and_viewer_bridge_end_to_end() {
     let _ = shutdown_tx.send(true);
     let _ = bridge_handle.await;
     rd_task.abort();
+}
+
+#[test]
+fn keyboard_and_shortcut_dom_mappings_cover_all_controls() {
+    use base::message_proto::ControlKey;
+    for (code, expected) in [
+        ("Escape", ControlKey::Escape),
+        ("Tab", ControlKey::Tab),
+        ("Delete", ControlKey::Delete),
+        ("Backspace", ControlKey::Backspace),
+        ("Enter", ControlKey::Return),
+        ("ControlLeft", ControlKey::Control),
+        ("MetaLeft", ControlKey::Meta),
+        ("AltLeft", ControlKey::Alt),
+        ("ShiftLeft", ControlKey::Shift),
+        ("ArrowUp", ControlKey::UpArrow),
+        ("ArrowDown", ControlKey::DownArrow),
+        ("ArrowLeft", ControlKey::LeftArrow),
+        ("ArrowRight", ControlKey::RightArrow),
+        ("Home", ControlKey::Home),
+        ("End", ControlKey::End),
+        ("PageUp", ControlKey::PageUp),
+        ("PageDown", ControlKey::PageDown),
+        ("F1", ControlKey::F1),
+        ("F12", ControlKey::F12),
+    ] {
+        assert_eq!(viewer_bridge::dom_code_to_control_key(code), Some(expected));
+    }
+    assert_eq!(viewer_bridge::dom_code_to_char("KeyA", None), Some('a'));
+    assert_eq!(viewer_bridge::dom_code_to_char("KeyV", None), Some('v'));
+    assert_eq!(viewer_bridge::dom_code_to_char("Digit7", None), Some('7'));
+    assert_eq!(viewer_bridge::dom_code_to_char("Minus", None), Some('-'));
 }

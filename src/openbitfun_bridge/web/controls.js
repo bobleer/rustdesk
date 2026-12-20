@@ -38,11 +38,16 @@ export function attachControls({ send, report, resize, preparePaste, cancelPaste
 
   async function paste() {
     if (!live || viewOnly || pendingPaste) return;
+    const immediate = preparePaste();
+    if (immediate === true) {
+      send({ type: 'shortcut', action: 'paste' });
+      return;
+    }
     const req = {};
     pendingPaste = req;
     let ok = false;
     try {
-      ok = await preparePaste();
+      ok = await immediate;
     } catch {
       if (pendingPaste === req) report('notice', { code: 'clipboard_not_ready' });
     }

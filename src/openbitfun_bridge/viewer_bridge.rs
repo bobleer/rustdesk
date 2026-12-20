@@ -1154,6 +1154,10 @@ async fn handle_http_or_ws(
         "/input.js" => ("application/javascript; charset=utf-8", ASSET_INPUT_JS.as_bytes()),
         "/controls.js" => ("application/javascript; charset=utf-8", ASSET_CONTROLS_JS.as_bytes()),
         "/viewer.js" => ("application/javascript; charset=utf-8", ASSET_VIEWER_JS.as_bytes()),
+        "/favicon.ico" => {
+            write_http(&mut stream, 204, "image/x-icon", b"").await?;
+            return Ok(());
+        }
         _ => {
             write_http(&mut stream, 404, "text/plain", b"Not Found").await?;
             return Ok(());
@@ -1899,7 +1903,7 @@ fn release_modifiers(session: &Session<BridgeUi>) {
     }
 }
 
-fn dom_code_to_control_key(code: &str) -> Option<ControlKey> {
+pub(crate) fn dom_code_to_control_key(code: &str) -> Option<ControlKey> {
     let ck = match code {
         "Escape" => ControlKey::Escape,
         "Tab" => ControlKey::Tab,
@@ -1964,7 +1968,7 @@ fn dom_code_to_control_key(code: &str) -> Option<ControlKey> {
     Some(ck)
 }
 
-fn dom_code_to_char(code: &str, key_str: Option<&str>) -> Option<char> {
+pub(crate) fn dom_code_to_char(code: &str, key_str: Option<&str>) -> Option<char> {
     if let Some(ch) = code.strip_prefix("Key") {
         if ch.len() == 1 {
             return ch.chars().next().map(|c| c.to_ascii_lowercase());
@@ -2063,6 +2067,7 @@ fn percent_decode(input: &str) -> String {
 async fn write_http(stream: &mut TcpStream, status: u16, content_type: &str, body: &[u8]) -> Result<()> {
     let reason = match status {
         200 => "OK",
+        204 => "No Content",
         400 => "Bad Request",
         403 => "Forbidden",
         404 => "Not Found",
