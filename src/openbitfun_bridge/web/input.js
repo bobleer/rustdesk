@@ -473,6 +473,7 @@ export function attachInput({
 
   function handleKeyEvent(e, down) {
     if (!live || viewOnly) return;
+    if (e.target && typeof e.target.closest === 'function' && e.target.closest('#files-drawer')) return;
     if (e.isComposing || e.key === 'Process') return;
     if (down && e.ctrlKey && e.altKey && e.code === 'Escape') {
       e.preventDefault();

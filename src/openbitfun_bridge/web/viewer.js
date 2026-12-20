@@ -16,7 +16,7 @@ import { MultiCodecVideoStream, probeViewerCodecs } from './video-stream.js';
 import { createSound, decodesOpus } from './sound.js';
 import { attachControls } from './controls.js';
 
-const token = location.hash.slice(1);
+const token = location.hash.replace(/^#(?:v2\.)?/i, '');
 history.replaceState(null, '', '/');
 
 let surface = document.getElementById('screen');
