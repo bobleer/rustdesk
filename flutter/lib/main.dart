@@ -36,6 +36,12 @@ int? kWindowId;
 WindowType? kWindowType;
 late List<String> kBootArgs;
 
+bool get kOpenBitFunSession =>
+    !isWeb && Platform.environment['OPENBITFUN_RUSTDESK_SESSION'] == '1';
+
+String get kOpenBitFunTitle =>
+    !isWeb ? (Platform.environment['OPENBITFUN_RUSTDESK_TITLE'] ?? '').trim() : '';
+
 Future<void> main(List<String> args) async {
   earlyAssert();
   WidgetsFlutterBinding.ensureInitialized();
@@ -114,7 +120,11 @@ Future<void> main(List<String> args) async {
     if (isMacOS) {
       disableWindowMovable(kWindowId);
     }
-    runMainApp(true);
+    if (kOpenBitFunSession) {
+      runOpenBitFunSingleSession();
+    } else {
+      runMainApp(true);
+    }
   }
 }
 
@@ -171,6 +181,40 @@ void runMainApp(bool startService) async {
     windowManager.setTitle(getWindowName());
     // Do not use `windowManager.setResizable()` here.
     setResizable(!bind.isIncomingOnly());
+  });
+}
+
+void runOpenBitFunSingleSession() async {
+  await initEnv(kAppTypeMain);
+  runApp(App());
+
+  WindowOptions windowOptions = getHiddenTitleBarWindowOptions(
+      isMainWindow: true, alwaysOnTop: false);
+  windowManager.waitUntilReadyToShow(windowOptions, () async {
+    await windowManager.setOpacity(0);
+    await windowManager.hide();
+    final connectAddr =
+        (Platform.environment['OPENBITFUN_RUSTDESK_CONNECT'] ?? '').trim();
+    final password = Platform.environment['OPENBITFUN_RUSTDESK_PASSWORD'];
+    if (connectAddr.isEmpty) {
+      exit(1);
+    }
+    var sessionOpened = false;
+    rustDeskWinManager.registerActiveWindowListener(() async {
+      final active = rustDeskWinManager.getActiveWindows();
+      if (active.isNotEmpty) {
+        sessionOpened = true;
+      } else if (sessionOpened) {
+        await Future.delayed(const Duration(milliseconds: 200));
+        exit(0);
+      }
+    });
+    Future.delayed(Duration.zero, () {
+      rustDeskWinManager.newRemoteDesktop(
+        connectAddr,
+        password: password,
+      );
+    });
   });
 }
 

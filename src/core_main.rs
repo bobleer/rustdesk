@@ -63,6 +63,11 @@ pub fn core_main() -> Option<CoreMainAction> {
         // return None to terminate the process
         return None;
     }
+    #[cfg(feature = "flutter")]
+    if std::env::var("OPENBITFUN_RUSTDESK_SESSION").ok().as_deref() == Some("1") {
+        init_openbitfun_flutter_session();
+        return Some(CoreMainAction::StartUi(Vec::new()));
+    }
     let mut args = Vec::new();
     let mut flutter_args = Vec::new();
     let mut i = 0;
@@ -768,6 +773,51 @@ fn import_config(path: &str) {
         if store_path(Config2::file(), config2).is_err() {
             log::info!("config2 written");
         }
+    }
+}
+
+#[cfg(feature = "flutter")]
+fn init_openbitfun_flutter_session() {
+    let app_name = format!(
+        "openbitfun-rd-client-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    );
+    if let Ok(mut name) = config::APP_NAME.write() {
+        *name = app_name;
+    }
+    let config_dir = config::Config::path("");
+    let _ = std::fs::create_dir_all(&config_dir);
+    config::Config::set_option("direct-server".to_string(), "N".to_string());
+    config::Config::set_option(
+        "custom-rendezvous-server".to_string(),
+        "127.0.0.1".to_string(),
+    );
+    config::Config::set_option("enable-lan-discovery".to_string(), "N".to_string());
+    config::Config::set_option("enable-abr".to_string(), "Y".to_string());
+    config::Config::set_option("enable-hwcodec".to_string(), "Y".to_string());
+    config::Config::set_option("show-remote-cursor".to_string(), "Y".to_string());
+    config::Config::set_option("allow-hide-cm".to_string(), "Y".to_string());
+    #[cfg(windows)]
+    base::platform::windows::start_cpu_performance_monitor();
+    if std::env::var("OPENBITFUN_RUSTDESK_WATCH_STDIN").ok().as_deref() == Some("1") {
+        std::thread::Builder::new()
+            .name("openbitfun-rd-parent-watch".into())
+            .spawn(move || {
+                use std::io::Read;
+                let mut buf = [0u8; 64];
+                let mut stdin = std::io::stdin();
+                loop {
+                    match stdin.read(&mut buf) {
+                        Ok(0) | Err(_) => {
+                            let _ = std::fs::remove_dir_all(&config_dir);
+                            std::process::exit(0);
+                        }
+                        Ok(_) => {}
+                    }
+                }
+            })
+            .ok();
     }
 }
 

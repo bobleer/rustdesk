@@ -3111,6 +3111,9 @@ String getWindowName({WindowType? overrideType}) {
 }
 
 String getWindowNameWithId(String id, {WindowType? overrideType}) {
+  if (kOpenBitFunTitle.isNotEmpty) {
+    return kOpenBitFunTitle;
+  }
   return "${DesktopTab.tablabelGetter(id).value} - ${getWindowName(overrideType: overrideType)}";
 }
 
@@ -3369,6 +3372,9 @@ Widget buildErrorBanner(BuildContext context,
 }
 
 String getDesktopTabLabel(String peerId, String alias) {
+  if (kOpenBitFunTitle.isNotEmpty) {
+    return kOpenBitFunTitle;
+  }
   String label = alias.isEmpty ? peerId : alias;
   try {
     String peer = bind.mainGetPeerSync(id: peerId);

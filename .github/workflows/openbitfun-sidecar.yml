@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.5.5-obf.1)"
+        description: "Release tag (e.g. v1.5.5-obf.3)"
         required: false
         default: ""
   push:
@@ -18,22 +18,30 @@ env:
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
   VCPKG_CMAKE_VERSION: "4.3.0"
   LLVM_VERSION: "15.0.6"
+  FLUTTER_VERSION: "3.24.5"
+  FLUTTER_ARM_VERSION: "3.44.9"
 
 jobs:
+  generate-bridge:
+    uses: ./.github/workflows/bridge.yml
+    with:
+      use-cache: true
+
   build:
     name: ${{ matrix.job.platform }}-${{ matrix.job.arch }}
+    needs: [generate-bridge]
     runs-on: ${{ matrix.job.os }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         job:
-          - { platform: darwin, arch: arm64, target: aarch64-apple-darwin, os: macos-15, vcpkg_triplet: arm64-osx, features: "hwcodec,screencapturekit", ext: "tar.gz" }
-          - { platform: darwin, arch: x64, target: x86_64-apple-darwin, os: macos-15-intel, vcpkg_triplet: x64-osx, features: "hwcodec,screencapturekit", ext: "tar.gz" }
-          - { platform: win32, arch: x64, target: x86_64-pc-windows-msvc, os: windows-2022, vcpkg_triplet: x64-windows-static, features: "hwcodec", ext: "zip" }
-          - { platform: win32, arch: arm64, target: aarch64-pc-windows-msvc, os: windows-11-arm, vcpkg_triplet: arm64-windows-static, features: "hwcodec", ext: "zip" }
-          - { platform: linux, arch: x64, target: x86_64-unknown-linux-gnu, os: ubuntu-22.04, vcpkg_triplet: x64-linux, features: "hwcodec", ext: "tar.gz" }
-          - { platform: linux, arch: arm64, target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm, vcpkg_triplet: arm64-linux, features: "hwcodec", ext: "tar.gz" }
+          - { platform: darwin, arch: arm64, target: aarch64-apple-darwin, os: macos-15, vcpkg_triplet: arm64-osx, host_features: "hwcodec,screencapturekit", client_features: "flutter,hwcodec,unix-file-copy-paste,screencapturekit", flutter_arch: arm64, ext: "tar.gz" }
+          - { platform: darwin, arch: x64, target: x86_64-apple-darwin, os: macos-15-intel, vcpkg_triplet: x64-osx, host_features: "hwcodec,screencapturekit", client_features: "flutter,hwcodec,unix-file-copy-paste,screencapturekit", flutter_arch: x86_64, ext: "tar.gz" }
+          - { platform: win32, arch: x64, target: x86_64-pc-windows-msvc, os: windows-2022, vcpkg_triplet: x64-windows-static, host_features: "hwcodec", client_features: "flutter,hwcodec", flutter_arch: x64, ext: "zip" }
+          - { platform: win32, arch: arm64, target: aarch64-pc-windows-msvc, os: windows-11-arm, vcpkg_triplet: arm64-windows-static, host_features: "hwcodec", client_features: "flutter,hwcodec", flutter_arch: arm64, ext: "zip" }
+          - { platform: linux, arch: x64, target: x86_64-unknown-linux-gnu, os: ubuntu-22.04, vcpkg_triplet: x64-linux, host_features: "hwcodec", client_features: "flutter,hwcodec,unix-file-copy-paste", flutter_arch: x64, ext: "tar.gz" }
+          - { platform: linux, arch: arm64, target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm, vcpkg_triplet: arm64-linux, host_features: "hwcodec", client_features: "flutter,hwcodec,unix-file-copy-paste", flutter_arch: arm64, ext: "tar.gz" }
 
     steps:
       - name: Free Disk Space (Linux)
@@ -49,14 +57,20 @@ jobs:
           persist-credentials: false
           submodules: recursive
 
+      - name: Restore flutter-rust-bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ (matrix.job.platform == 'darwin' || matrix.job.platform == 'win32') && matrix.job.arch == 'arm64' && 'bridge-artifact-flutter-3.44' || 'bridge-artifact' }}
+          path: ./
+
       - name: Install Linux prerequisites
         if: runner.os == 'Linux'
         shell: bash
         run: |
           sudo apt-get -y update
           sudo apt-get install -y \
-            clang cmake curl gcc g++ git nasm pkg-config python3-pip tar unzip wget zip \
-            libasound2-dev libclang-dev libdrm-dev libgbm-dev \
+            clang cmake curl gcc g++ git nasm ninja-build pkg-config python3-pip tar unzip wget zip \
+            libayatana-appindicator3-dev libasound2-dev libclang-dev libdrm-dev libgbm-dev \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
             libgtk-3-dev libpipewire-0.3-dev libpulse-dev \
             libunwind-dev libva-dev libvdpau-dev \
@@ -93,6 +107,129 @@ jobs:
         with:
           version: ${{ env.LLVM_VERSION }}
 
+      - name: Ensure unzip is available (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          if ! command -v unzip >/dev/null; then
+            choco install unzip --yes --no-progress
+            echo "C:/ProgramData/chocolatey/bin" >> "$GITHUB_PATH"
+          fi
+
+      # ---- Flutter SDK setup (matching upstream flutter-build.yml) ----
+      - name: Install Flutter (macOS / Linux x64)
+        if: runner.os == 'macOS' || (matrix.job.platform == 'linux' && matrix.job.arch == 'x64')
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: "stable"
+          flutter-version: ${{ matrix.job.platform == 'darwin' && matrix.job.arch == 'arm64' && env.FLUTTER_ARM_VERSION || env.FLUTTER_VERSION }}
+
+      - name: Install Flutter (Windows)
+        id: flutter_win
+        if: runner.os == 'Windows'
+        uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
+        with:
+          channel: "stable"
+          flutter-version: ${{ matrix.job.arch == 'arm64' && env.FLUTTER_ARM_VERSION || env.FLUTTER_VERSION }}
+          architecture: x64
+
+      - name: Install flutter-elinux (Linux arm64)
+        if: matrix.job.platform == 'linux' && matrix.job.arch == 'arm64'
+        shell: bash
+        run: |
+          pushd "$RUNNER_TEMP"
+          wget -q https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${FLUTTER_VERSION}-stable.tar.xz
+          echo "a7c82f551a9eae018e078f6bb186171e5a77920d35a3d75a61d9a593d0a9e4ae  flutter_linux_${FLUTTER_VERSION}-stable.tar.xz" | sha256sum -c -
+          tar xf flutter_linux_${FLUTTER_VERSION}-stable.tar.xz
+          git clone https://github.com/sony/flutter-elinux.git
+          pushd flutter-elinux
+          git reset --hard ac5e8387cdeadece7ed747d99da24d02adb354a6
+          bin/flutter-elinux doctor -v
+          bin/flutter-elinux precache --linux
+          popd
+          cp -R flutter/bin/cache/artifacts/engine/linux-x64/shader_lib flutter-elinux/flutter/bin/cache/artifacts/engine/linux-arm64
+          rm -rf flutter flutter_linux_${FLUTTER_VERSION}-stable.tar.xz
+          git -C flutter-elinux/flutter apply "${GITHUB_WORKSPACE}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          echo "$RUNNER_TEMP/flutter-elinux/bin" >> "$GITHUB_PATH"
+          popd
+
+      - name: Configure Flutter (Windows arm64)
+        if: matrix.job.platform == 'win32' && matrix.job.arch == 'arm64'
+        shell: pwsh
+        run: |
+          $flutterRoot = "${{ steps.flutter_win.outputs['CACHE-PATH'] }}"
+          Remove-Item -Force "$flutterRoot\bin\cache\engine-dart-sdk.stamp" -ErrorAction SilentlyContinue
+          & "$flutterRoot\bin\internal\update_dart_sdk.ps1"
+          $dartVer = & "$flutterRoot\bin\dart.bat" --version 2>&1 | Out-String
+          Write-Host $dartVer
+          if ($dartVer -notmatch "windows_arm64") {
+            Write-Error "Expected arm64 Dart SDK, got: $dartVer"
+            exit 1
+          }
+          & "$flutterRoot\bin\flutter.bat" precache --windows
+          if (-not (Test-Path "$flutterRoot\bin\cache\artifacts\engine\windows-arm64-release")) {
+            Write-Error "Expected windows-arm64-release engine artifacts"
+            exit 1
+          }
+
+      - name: Configure custom RustDesk Flutter engine (Windows x64)
+        if: matrix.job.platform == 'win32' && matrix.job.arch == 'x64'
+        shell: pwsh
+        run: |
+          flutter precache --windows
+          Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
+          if ((Get-FileHash windows-x64-release.zip -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') {
+            throw 'windows-x64-release.zip: SHA-256 mismatch'
+          }
+          Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release -Force
+          $dest = "${{ steps.flutter_win.outputs['CACHE-PATH'] }}\bin\cache\artifacts\engine\windows-x64-release"
+          Copy-Item -Path "windows-x64-release\*" -Destination $dest -Recurse -Force
+          Remove-Item -Recurse -Force windows-x64-release, windows-x64-release.zip
+
+      - name: Patch Flutter SDK and RustDesk Dart sources
+        shell: bash
+        run: |
+          if [ "${{ matrix.job.platform }}" = "darwin" ] && [ "${{ matrix.job.arch }}" = "arm64" ]; then
+            flutter config --no-enable-swift-package-manager
+            brew install gnu-sed
+            export PATH="$(brew --prefix gnu-sed)/libexec/gnubin:$PATH"
+            bash .github/patches/apply_flutter_3.44_source_patches.sh
+          elif [ "${{ matrix.job.platform }}" = "win32" ] && [ "${{ matrix.job.arch }}" = "arm64" ]; then
+            bash .github/patches/apply_flutter_3.44_source_patches.sh
+          elif [ "${{ matrix.job.platform }}" != "linux" ] || [ "${{ matrix.job.arch }}" != "arm64" ]; then
+            FLUTTER_ROOT="$(dirname "$(dirname "$(which flutter)")")"
+            git -C "$FLUTTER_ROOT" apply "${GITHUB_WORKSPACE}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          fi
+
+          if [ "${{ matrix.job.platform }}" = "darwin" ]; then
+            FLUTTER_BIN_DIR="$(dirname "$(which flutter)")"
+            python3 - "${FLUTTER_BIN_DIR}/../packages/flutter/lib/src/scheduler/binding.dart" <<'PY'
+          import re, sys
+          p = sys.argv[1]
+          with open(p, 'r') as f: s = f.read()
+          s = s.replace('_setFramesEnabledState(false);', '//_setFramesEnabledState(false);')
+          with open(p, 'w') as f: f.write(s)
+          for path, pat, repl in [
+            ('build.py', r'MACOSX_DEPLOYMENT_TARGET=[0-9]+\.[0-9]+', 'MACOSX_DEPLOYMENT_TARGET=12.3'),
+            ('flutter/macos/Podfile', r"platform :osx, '[^']+'", "platform :osx, '12.3'"),
+            ('Cargo.toml', r'osx_minimum_system_version = "[0-9]+\.[0-9]+"', 'osx_minimum_system_version = "12.3"'),
+            ('flutter/macos/Runner.xcodeproj/project.pbxproj', r'MACOSX_DEPLOYMENT_TARGET = [0-9]+\.[0-9]+;', 'MACOSX_DEPLOYMENT_TARGET = 12.3;'),
+          ]:
+            with open(path, 'r') as f: txt = f.read()
+            txt = re.sub(pat, repl, txt)
+            with open(path, 'w') as f: f.write(txt)
+          PY
+          fi
+
+          pushd flutter
+          if [ "${{ matrix.job.platform }}" = "linux" ] && [ "${{ matrix.job.arch }}" = "arm64" ]; then
+            flutter-elinux pub get --enforce-lockfile
+          else
+            flutter pub get --enforce-lockfile
+          fi
+          popd
+
+      # ---- Native C/C++ dependencies via warm vcpkg cache ----
       - name: Setup vcpkg
         uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
         with:
@@ -134,46 +271,91 @@ jobs:
           toolchain: stable
           targets: ${{ matrix.job.target }}
 
-      - name: Build openbitfun-rustdesk sidecar
+      - name: Build openbitfun-rustdesk host binary
         shell: bash
         run: |
-          cargo build --locked --release --target "${{ matrix.job.target }}" \
+          cargo build --locked --release \
             --bin openbitfun-rustdesk \
-            --features "${{ matrix.job.features }}"
+            --features "${{ matrix.job.host_features }}"
+
+      - name: Build native RustDesk Flutter library and desktop client
+        shell: bash
+        run: |
+          cargo build --locked --release --lib \
+            --features "${{ matrix.job.client_features }}"
+          if [ "${{ matrix.job.platform }}" = "darwin" ]; then
+            cp target/release/liblibrustdesk.dylib target/release/librustdesk.dylib
+            pushd flutter
+            FLUTTER_XCODE_ARCHS="${{ matrix.job.flutter_arch }}" FLUTTER_XCODE_ONLY_ACTIVE_ARCH=YES \
+              flutter build macos --release
+            popd
+          elif [ "${{ matrix.job.platform }}" = "win32" ]; then
+            pushd flutter
+            flutter build windows --release
+            popd
+          else
+            sed -i "s/ffi.NativeFunction<ffi.Bool Function(DartPort/ffi.NativeFunction<ffi.Uint8 Function(DartPort/g" \
+              flutter/lib/generated_bridge.dart
+            pushd flutter
+            if [ "${{ matrix.job.arch }}" = "arm64" ]; then
+              flutter-elinux build linux --release
+            else
+              flutter build linux --release
+            fi
+            popd
+          fi
 
       - name: Smoke test passive probe
         shell: bash
         run: |
           SUFFIX=""
           if [ "${{ matrix.job.platform }}" = "win32" ]; then SUFFIX=".exe"; fi
-          BIN="target/${{ matrix.job.target }}/release/openbitfun-rustdesk${SUFFIX}"
+          BIN="target/release/openbitfun-rustdesk${SUFFIX}"
           "$BIN" --version
           PROBE="$("$BIN" --probe)"
           echo "$PROBE"
           echo "$PROBE" | grep -q '"engine":"rustdesk"'
 
-      - name: Package portable sidecar archive
+      - name: Package portable sidecar and native Flutter client archive
         shell: bash
         run: |
           SUFFIX=""
           if [ "${{ matrix.job.platform }}" = "win32" ]; then SUFFIX=".exe"; fi
-          BIN="target/${{ matrix.job.target }}/release/openbitfun-rustdesk${SUFFIX}"
+          BIN="target/release/openbitfun-rustdesk${SUFFIX}"
           STAGE="dist/openbitfun-rustdesk"
           rm -rf dist
-          mkdir -p "$STAGE"
+          mkdir -p "$STAGE/client"
           cp "$BIN" "$STAGE/openbitfun-rustdesk${SUFFIX}"
           if [ "${{ matrix.job.platform }}" != "win32" ]; then
             chmod +x "$STAGE/openbitfun-rustdesk"
           fi
+
+          if [ "${{ matrix.job.platform }}" = "darwin" ]; then
+            cp -a flutter/build/macos/Build/Products/Release/RustDesk.app "$STAGE/client/RustDesk.app"
+            test -x "$STAGE/client/RustDesk.app/Contents/MacOS/RustDesk"
+          elif [ "${{ matrix.job.platform }}" = "win32" ]; then
+            cp -a "flutter/build/windows/${{ matrix.job.flutter_arch }}/runner/Release/." "$STAGE/client/"
+            if [ -f target/release/deps/dylib_virtual_display.dll ]; then
+              cp target/release/deps/dylib_virtual_display.dll "$STAGE/client/"
+            fi
+            test -f "$STAGE/client/rustdesk.exe"
+          else
+            cp -a "flutter/build/linux/${{ matrix.job.flutter_arch }}/release/bundle/." "$STAGE/client/"
+            test -x "$STAGE/client/rustdesk"
+          fi
+
           cp LICENCE "$STAGE/LICENCE"
           cat > "$STAGE/NOTICES.txt" <<'EOF'
-          openbitfun-rustdesk is a customized standalone sidecar binary built from
-          RustDesk (AGPL-3.0-only), executed as an external process by OpenBitFun.
+          openbitfun-rustdesk is a customized standalone sidecar package built from
+          RustDesk (AGPL-3.0-only), executed as external processes by OpenBitFun:
+            - openbitfun-rustdesk: controlled-host daemon & mobile touch viewer
+            - client/: native RustDesk Flutter desktop viewer
 
-          License: GNU Affero General Public License v3.0 (see LICENCE alongside this binary).
+          License: GNU Affero General Public License v3.0 (see LICENCE alongside this package).
           Corresponding Source: https://github.com/bobleer/rustdesk
           Upstream RustDesk: https://github.com/rustdesk/rustdesk
           EOF
+
           ASSET="openbitfun-rustdesk-${{ matrix.job.platform }}-${{ matrix.job.arch }}.${{ matrix.job.ext }}"
           if [ "${{ matrix.job.ext }}" = "zip" ]; then
             pwsh -NoProfile -Command "Compress-Archive -Path dist/openbitfun-rustdesk -DestinationPath '$ASSET' -Force"
@@ -235,5 +417,5 @@ jobs:
             gh release create "$TAG" artifacts/* \
               --latest \
               --title "openbitfun-rustdesk $TAG" \
-              --notes "Standalone AGPL-3.0 RustDesk sidecar binaries for OpenBitFun across macOS (arm64/x64), Windows (x64/arm64), and Linux (x64/arm64). Corresponding source: https://github.com/bobleer/rustdesk (branch \`openbitfun\`)."
+              --notes "Standalone AGPL-3.0 RustDesk sidecar + native Flutter desktop client packages for OpenBitFun across macOS (arm64/x64), Windows (x64/arm64), and Linux (x64/arm64). Corresponding source: https://github.com/bobleer/rustdesk (branch \`openbitfun\`)."
           fi

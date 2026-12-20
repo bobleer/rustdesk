@@ -79,5 +79,5 @@ pub mod virtual_display_manager;
 
 mod kcp_stream;
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(all(not(any(target_os = "android", target_os = "ios")), not(feature = "flutter")))]
 pub mod openbitfun_bridge;
