@@ -3,21 +3,27 @@
 
 import { attachInput } from './input.js';
 
-export function attachControls({ send, report, resize, preparePaste, cancelPaste }) {
+export function attachControls({
+  send,
+  report,
+  resize,
+  preparePaste,
+  hasPasteBarrier = () => false,
+  cancelPaste,
+  onDesktopPointer = () => {},
+}) {
   const screens = document.getElementById('screens');
   const keySink = document.getElementById('key-sink');
   const cursorEl = document.getElementById('tp-cursor');
   const inputBar = document.getElementById('input-bar');
   const keyboard = document.getElementById('keys');
   const mouseBar = document.getElementById('mouse');
-  const captureBtn = document.getElementById('capture');
   let screen = document.getElementById('screen');
 
   let hostPlatform = 'macos';
   let live = false;
   let viewOnly = true;
   let trackpad = false;
-  let mouseMode = 'follow';
   let keyboardInset = 0;
   let aspect = 0;
   let zoomed = false;
@@ -78,7 +84,9 @@ export function attachControls({ send, report, resize, preparePaste, cancelPaste
       send(msg);
     },
     onPaste: paste,
+    hasPasteBarrier,
     onReleaseLocal: () => release(),
+    onDesktopPointer,
     onZoom: (scale) => {
       const next = scale > 1.01;
       if (zoomed !== next) {
@@ -247,10 +255,6 @@ export function attachControls({ send, report, resize, preparePaste, cancelPaste
   wheelBtn.addEventListener('pointercancel', endWheel);
   makeThumbButton('R', 2, 'Right mouse button');
 
-  captureBtn.addEventListener('click', () => {
-    if (live && !viewOnly) input.lockPointer();
-  });
-
   function syncLauncher() {
     if (!navigator.maxTouchPoints) return;
     const open = !keyboard.classList.contains('hidden');
@@ -295,8 +299,6 @@ export function attachControls({ send, report, resize, preparePaste, cancelPaste
 
   function syncChrome() {
     mouseBar.classList.toggle('hidden', !live || viewOnly || !trackpad);
-    captureBtn.classList.toggle('hidden', !live || viewOnly || mouseMode !== 'relative');
-    screen.classList.toggle('local', mouseMode === 'localCursor' || viewOnly);
     adjust();
   }
 
@@ -311,7 +313,15 @@ export function attachControls({ send, report, resize, preparePaste, cancelPaste
     }
     modifiers.clear();
     if (live && !viewOnly) send({ type: 'release' });
-    input.unlockPointer();
+  }
+
+  function applyHostPlatform(platform) {
+    hostPlatform = platform || 'macos';
+    input.setHost({ platform: hostPlatform, viewOnly });
+    const mac = hostPlatform === 'macos';
+    if (copyBtn) copyBtn.textContent = mac ? '⌘C' : 'Ctrl+C';
+    if (pasteBtn) pasteBtn.textContent = mac ? '⌘V' : 'Ctrl+V';
+    if (metaBtn) metaBtn.textContent = mac ? '⌘' : '⊞';
   }
 
   window.visualViewport?.addEventListener('resize', adjust);
@@ -320,14 +330,15 @@ export function attachControls({ send, report, resize, preparePaste, cancelPaste
 
   return {
     setup(hello) {
-      hostPlatform = hello.platform || 'macos';
       viewOnly = Boolean(hello.viewOnly);
-      input.setHost({ platform: hostPlatform, viewOnly });
-      const mac = hostPlatform === 'macos';
-      if (copyBtn) copyBtn.textContent = mac ? '⌘C' : 'Ctrl+C';
-      if (pasteBtn) pasteBtn.textContent = mac ? '⌘V' : 'Ctrl+V';
-      if (metaBtn) metaBtn.textContent = mac ? '⌘' : '⊞';
+      applyHostPlatform(hello.platform);
       syncChrome();
+    },
+    setHostPlatform(platform) {
+      applyHostPlatform(platform);
+    },
+    normToClient(nx, ny) {
+      return input.normToClient(nx, ny);
     },
     setLive(on) {
       live = Boolean(on);
@@ -354,12 +365,6 @@ export function attachControls({ send, report, resize, preparePaste, cancelPaste
     release,
     command(msg) {
       switch (msg.type) {
-        case 'mouse':
-          mouseMode = msg.mode || 'follow';
-          if (mouseMode === 'relative') input.lockPointer();
-          else input.unlockPointer();
-          syncChrome();
-          break;
         case 'touch':
           trackpad = msg.mode === 'mouseRelative';
           input.setTrackpad(trackpad);
@@ -387,9 +392,6 @@ export function attachControls({ send, report, resize, preparePaste, cancelPaste
           break;
         case 'shortcut':
           shortcut(msg.action);
-          break;
-        case 'lock':
-          input.lockPointer();
           break;
         case 'release':
           release();

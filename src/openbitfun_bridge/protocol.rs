@@ -170,16 +170,16 @@ pub struct ViewerStart {
 }
 
 fn default_max_width() -> u32 {
-    1920
+    0
 }
 fn default_max_height() -> u32 {
-    1080
+    0
 }
 fn default_fps() -> u32 {
-    30
+    0
 }
 fn default_bitrate_kbps() -> u32 {
-    8000
+    0
 }
 fn default_true() -> bool {
     true

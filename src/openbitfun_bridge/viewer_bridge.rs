@@ -83,10 +83,22 @@ enum OutboundWs {
     Binary(Vec<u8>),
 }
 
+#[derive(Clone)]
+pub(crate) struct CachedCursor {
+    pub(crate) id: String,
+    pub(crate) hotx: i32,
+    pub(crate) hoty: i32,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) png_base64: String,
+}
+
 struct BridgeState {
     host_viewer: bool,
     view_only: bool,
     swap_cmd_ctrl: bool,
+    controller_is_mac: AtomicBool,
+    cursor_embedded: AtomicBool,
     passthrough_video: AtomicBool,
     frame_seq: AtomicU32,
     audio_seq: AtomicU32,
@@ -104,6 +116,9 @@ struct BridgeState {
     preferred_codec: RwLock<String>,
     max_resolution: RwLock<(u32, u32)>,
     last_stats: RwLock<Telemetry>,
+    cursors: RwLock<HashMap<String, CachedCursor>>,
+    current_cursor_id: RwLock<Option<String>>,
+    cursor_pos: RwLock<Option<(f64, f64)>>,
     session_ref: RwLock<Option<Session<BridgeUi>>>,
     file_session_ref: RwLock<Option<Session<BridgeUi>>>,
     file_ready: AtomicBool,
@@ -124,6 +139,8 @@ impl BridgeState {
             host_viewer,
             view_only,
             swap_cmd_ctrl,
+            controller_is_mac: AtomicBool::new(cfg!(target_os = "macos")),
+            cursor_embedded: AtomicBool::new(false),
             passthrough_video: AtomicBool::new(true),
             frame_seq: AtomicU32::new(1),
             audio_seq: AtomicU32::new(1),
@@ -146,6 +163,9 @@ impl BridgeState {
             preferred_codec: RwLock::new("auto".into()),
             max_resolution: RwLock::new((0, 0)),
             last_stats: RwLock::new(Telemetry::default()),
+            cursors: RwLock::new(HashMap::new()),
+            current_cursor_id: RwLock::new(None),
+            cursor_pos: RwLock::new(None),
             session_ref: RwLock::new(None),
             file_session_ref: RwLock::new(None),
             file_ready: AtomicBool::new(false),
@@ -155,6 +175,17 @@ impl BridgeState {
             upload_temps: Mutex::new(HashMap::new()),
             next_job_id: AtomicU32::new(100),
         })
+    }
+
+    /// Logical input coordinate space `(ox, oy, logical_w, logical_h)` for the active display.
+    /// On macOS Retina (and multi-display Wayland), `DisplayInfo.width/height` are physical pixels
+    /// while `x/y` and OS pointer coordinates (`CGEvent` / `enigo`) are in logical points (`dim / scale`).
+    fn logical_bounds(&self) -> (i32, i32, f64, f64) {
+        let (ox, oy, w, h, scale) = *self.display_bounds.read().unwrap();
+        let eff_scale = if scale > 1.0 { scale } else { 1.0 };
+        let logical_w = ((w.max(2) as f64) / eff_scale).round().max(1.0);
+        let logical_h = ((h.max(2) as f64) / eff_scale).round().max(1.0);
+        (ox, oy, logical_w, logical_h)
     }
 
     fn alloc_job_id(&self) -> i32 {
@@ -216,11 +247,69 @@ impl Default for BridgeUi {
 }
 
 impl InvokeUiSession for BridgeUi {
-    fn set_cursor_data(&self, _cd: CursorData) {}
-    fn set_cursor_id(&self, _id: String) {}
-    fn set_cursor_position(&self, _cp: CursorPosition) {}
+    fn set_cursor_data(&self, cd: CursorData) {
+        if self.is_file {
+            return;
+        }
+        let Some(cached) = encode_cursor_png(&cd) else {
+            return;
+        };
+        let id = cached.id.clone();
+        if let Ok(mut map) = self.state.cursors.write() {
+            // Bound cache size so long-running sessions stay light on memory.
+            if map.len() >= 128 && !map.contains_key(&id) {
+                map.clear();
+            }
+            map.insert(id.clone(), cached.clone());
+        }
+        if let Ok(mut cur) = self.state.current_cursor_id.write() {
+            *cur = Some(id.clone());
+        }
+        self.state.send_json(json!({
+            "type": "cursorData",
+            "id": cached.id,
+            "hotx": cached.hotx,
+            "hoty": cached.hoty,
+            "width": cached.width,
+            "height": cached.height,
+            "pngBase64": cached.png_base64,
+        }));
+    }
 
-    fn set_display(&self, x: i32, y: i32, w: i32, h: i32, _cursor_embedded: bool, scale: f64) {
+    fn set_cursor_id(&self, id: String) {
+        if self.is_file {
+            return;
+        }
+        if let Ok(mut cur) = self.state.current_cursor_id.write() {
+            *cur = Some(id.clone());
+        }
+        self.state.send_json(json!({
+            "type": "cursorId",
+            "id": id,
+        }));
+    }
+
+    fn set_cursor_position(&self, cp: CursorPosition) {
+        if self.is_file {
+            return;
+        }
+        let (ox, oy, logical_w, logical_h) = self.state.logical_bounds();
+        let nx = ((cp.x - ox) as f64 / logical_w).clamp(0.0, 1.0);
+        let ny = ((cp.y - oy) as f64 / logical_h).clamp(0.0, 1.0);
+        if let Ok(mut pos) = self.state.cursor_pos.write() {
+            *pos = Some((nx, ny));
+        }
+        self.state.send_json(json!({
+            "type": "cursorPos",
+            "x": nx,
+            "y": ny,
+        }));
+    }
+
+    fn set_display(&self, x: i32, y: i32, w: i32, h: i32, cursor_embedded: bool, scale: f64) {
+        self.state
+            .cursor_embedded
+            .store(cursor_embedded, Ordering::Relaxed);
         if let Ok(mut b) = self.state.display_bounds.write() {
             *b = (x, y, w.max(2), h.max(2), scale.max(1.0));
         }
@@ -229,21 +318,27 @@ impl InvokeUiSession for BridgeUi {
     fn switch_display(&self, display: &SwitchDisplay) {
         let idx = display.display.max(0) as u32;
         self.state.active_display.store(idx, Ordering::Relaxed);
-        if display.width > 0 && display.height > 0 {
-            if let Ok(mut b) = self.state.display_bounds.write() {
-                *b = (display.x, display.y, display.width, display.height, b.4);
-            }
-        }
         let displays = self
             .state
             .displays
             .read()
             .map(|d| d.clone())
             .unwrap_or_default();
+        if display.width > 0 && display.height > 0 {
+            let next_scale = displays
+                .get(idx as usize)
+                .map(|d| (d.scale as f64).max(1.0))
+                .unwrap_or(1.0);
+            if let Ok(mut b) = self.state.display_bounds.write() {
+                *b = (display.x, display.y, display.width, display.height, next_scale);
+            }
+        }
+        let cursor_embedded = self.state.cursor_embedded.load(Ordering::Relaxed);
         self.state.send_json(json!({
             "type": "layout",
             "active": idx,
             "displays": displays,
+            "cursorEmbedded": cursor_embedded,
         }));
         emit_event(&Event::Layout {
             active: idx,
@@ -259,7 +354,7 @@ impl InvokeUiSession for BridgeUi {
         }
         let platform = normalize_peer_platform(&peer_info.platform);
         if let Ok(mut p) = self.state.peer_platform.write() {
-            *p = platform;
+            *p = platform.clone();
         }
         let displays: Vec<DisplayInfo> = peer_info
             .displays
@@ -283,10 +378,13 @@ impl InvokeUiSession for BridgeUi {
         if let Ok(mut list) = self.state.displays.write() {
             *list = displays.clone();
         }
+        let cursor_embedded = self.state.cursor_embedded.load(Ordering::Relaxed);
         self.state.send_json(json!({
             "type": "layout",
             "active": active,
             "displays": displays,
+            "platform": platform,
+            "cursorEmbedded": cursor_embedded,
         }));
         emit_event(&Event::Layout { active, displays });
     }
@@ -752,6 +850,11 @@ fn ensure_rustdesk_session(
     if cfg.view_only && !session.get_toggle_option("view-only".to_string()) {
         session.toggle_option("view-only".to_string());
     }
+    // Always subscribe to RustDesk's real cursor shape + position stream so remote
+    // cursors render natively on Windows, macOS, and Linux (including view-only mode).
+    if !session.get_toggle_option("show-remote-cursor".to_string()) {
+        session.toggle_option("show-remote-cursor".to_string());
+    }
     if !cfg.audio && !session.get_toggle_option("disable-audio".to_string()) {
         session.toggle_option("disable-audio".to_string());
     }
@@ -827,6 +930,7 @@ async fn ensure_file_session(
     Ok(session)
 }
 
+#[allow(dead_code)]
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 enum WsClientMsg {
@@ -838,6 +942,8 @@ enum WsClientMsg {
         codecs: Vec<String>,
         #[serde(default)]
         preferred_codec: Option<String>,
+        #[serde(default)]
+        mac_keyboard: Option<bool>,
         #[serde(default)]
         width: u32,
         #[serde(default)]
@@ -1190,8 +1296,9 @@ async fn handle_ws_client(
         token,
         codecs,
         preferred_codec,
-        width,
-        height,
+        mac_keyboard,
+        width: _,
+        height: _,
     }) = serde_json::from_str::<WsClientMsg>(&hello_text)
     else {
         return Ok(());
@@ -1205,6 +1312,10 @@ async fn handle_ws_client(
             ))
             .await;
         return Ok(());
+    }
+
+    if let Some(is_mac) = mac_keyboard {
+        state.controller_is_mac.store(is_mac, Ordering::Relaxed);
     }
 
     // Choose WebCodecs passthrough if viewer supports any video codec besides JPEG.
@@ -1226,26 +1337,19 @@ async fn handle_ws_client(
         *p = init_pref.clone();
     }
 
-    let eff_w = if width >= 640 {
-        width.min(cfg.max_width.max(640))
-    } else {
-        cfg.max_width
-    };
-    let eff_h = if height >= 360 {
-        height.min(cfg.max_height.max(360))
-    } else {
-        cfg.max_height
-    };
-    if eff_w >= 640 && eff_h >= 360 {
+    // Preserve RustDesk's native resolution / adaptive VideoQoS by default (`0` = no artificial cap).
+    if cfg.max_width >= 640 && cfg.max_height >= 360 {
         if let Ok(mut mr) = state.max_resolution.write() {
-            *mr = (eff_w, eff_h);
+            *mr = (cfg.max_width, cfg.max_height);
         }
+    } else if let Ok(mut mr) = state.max_resolution.write() {
+        *mr = (0, 0);
     }
 
     let session = ensure_rustdesk_session(&session_holder, &state, &cfg);
     apply_codec_preference(&session, &state, &init_pref);
-    if eff_w >= 640 && eff_h >= 360 {
-        send_max_resolution(&session, eff_w, eff_h);
+    if cfg.max_width >= 640 && cfg.max_height >= 360 {
+        send_max_resolution(&session, cfg.max_width, cfg.max_height);
     }
 
     let host_codecs: Vec<String> = supported_codecs()
@@ -1256,6 +1360,7 @@ async fn handle_ws_client(
     let active = state.active_display.load(Ordering::Relaxed);
     let platform = state.peer_platform.read().unwrap().clone();
     let cur_codec = state.current_codec.read().unwrap().as_str().to_string();
+    let cursor_embedded = state.cursor_embedded.load(Ordering::Relaxed);
 
     let hello_reply = json!({
         "type": "hello",
@@ -1268,12 +1373,48 @@ async fn handle_ws_client(
         "viewOnly": state.view_only,
         "nativeTouch": false,
         "hostViewer": host_viewer,
+        "cursorEmbedded": cursor_embedded,
         "layout": {
             "active": active,
             "displays": displays,
         },
     });
     sink.send(WsMessage::Text(hello_reply.to_string().into())).await?;
+
+    // Replay cached RustDesk cursor bitmaps and active cursor shape to the new viewer.
+    let cached_cursors: Vec<CachedCursor> = state
+        .cursors
+        .read()
+        .map(|m| m.values().cloned().collect())
+        .unwrap_or_default();
+    for c in cached_cursors {
+        let msg = json!({
+            "type": "cursorData",
+            "id": c.id,
+            "hotx": c.hotx,
+            "hoty": c.hoty,
+            "width": c.width,
+            "height": c.height,
+            "pngBase64": c.png_base64,
+        });
+        let _ = sink.send(WsMessage::Text(msg.to_string().into())).await;
+    }
+    if let Some(cur_id) = state.current_cursor_id.read().ok().and_then(|g| g.clone()) {
+        let _ = sink
+            .send(WsMessage::Text(
+                json!({ "type": "cursorId", "id": cur_id }).to_string().into(),
+            ))
+            .await;
+    }
+    if let Some((cx, cy)) = state.cursor_pos.read().ok().and_then(|g| *g) {
+        let _ = sink
+            .send(WsMessage::Text(
+                json!({ "type": "cursorPos", "x": cx, "y": cy })
+                    .to_string()
+                    .into(),
+            ))
+            .await;
+    }
 
     // Request a fresh keyframe immediately so the newly attached WebView renders at once.
     session.refresh_video(active as i32);
@@ -1348,6 +1489,10 @@ async fn handle_ws_client(
                         meta,
                     } if !state.view_only => {
                         held_mods.update(&code, down);
+                        let peer_is_mac = state.peer_platform.read().unwrap().as_str() == "macos";
+                        let controller_is_mac = state.controller_is_mac.load(Ordering::Relaxed);
+                        let effective_swap =
+                            state.swap_cmd_ctrl && (controller_is_mac != peer_is_mac);
                         forward_key(
                             &session,
                             down,
@@ -1357,7 +1502,8 @@ async fn handle_ws_client(
                             shift,
                             alt,
                             meta,
-                            state.swap_cmd_ctrl,
+                            effective_swap,
+                            peer_is_mac,
                         );
                     }
                     WsClientMsg::Text { text } if !state.view_only => {
@@ -1403,9 +1549,21 @@ async fn handle_ws_client(
                                 *mr = (max_width, max_height);
                             }
                             send_max_resolution(&session, max_width, max_height);
+                        } else {
+                            if let Ok(mut mr) = state.max_resolution.write() {
+                                *mr = (0, 0);
+                            }
+                            send_max_resolution(&session, 0, 0);
                         }
-                        session.set_custom_fps(target_fps.clamp(5, 120) as i32);
-                        let q_level = if bitrate_kbps >= 15000 {
+                        if target_fps >= 5 {
+                            session.set_custom_fps(target_fps.clamp(5, 120) as i32);
+                        } else {
+                            // Reset to RustDesk's native default FPS ceiling (adaptive VideoQoS stays active).
+                            session.set_custom_fps(crate::server::video_qos::FPS as i32);
+                        }
+                        let q_level = if bitrate_kbps == 0 {
+                            "balanced"
+                        } else if bitrate_kbps >= 15000 {
                             "best"
                         } else if bitrate_kbps <= 2500 {
                             "low"
@@ -1417,15 +1575,9 @@ async fn handle_ws_client(
                     WsClientMsg::Codec { codec } => {
                         apply_codec_preference(&session, &state, &codec);
                     }
-                    WsClientMsg::Viewport { width, height } => {
-                        if width >= 640 && height >= 360 {
-                            let mw = width.min(cfg.max_width.max(640));
-                            let mh = height.min(cfg.max_height.max(360));
-                            if let Ok(mut mr) = state.max_resolution.write() {
-                                *mr = (mw, mh);
-                            }
-                            send_max_resolution(&session, mw, mh);
-                        }
+                    WsClientMsg::Viewport { .. } => {
+                        // Never silently clamp stream resolution to window viewport; let RustDesk
+                        // VideoQoS adapt resolution/FPS/bitrate natively.
                     }
                     WsClientMsg::Display { id } => {
                         session.switch_display(id as i32);
@@ -1658,6 +1810,66 @@ impl ModState {
     }
 }
 
+pub(crate) fn encode_cursor_png(cd: &CursorData) -> Option<CachedCursor> {
+    use image::ImageEncoder;
+    let src_w = u32::try_from(cd.width).ok()?;
+    let src_h = u32::try_from(cd.height).ok()?;
+    if src_w == 0 || src_h == 0 || src_w > 512 || src_h > 512 {
+        return None;
+    }
+    let expected = (src_w as usize).checked_mul(src_h as usize)?.checked_mul(4)?;
+    if cd.colors.len() < expected {
+        return None;
+    }
+    let rgba_buf = cd.colors[..expected].to_vec();
+    let img = image::RgbaImage::from_raw(src_w, src_h, rgba_buf)?;
+
+    // Browsers cap CSS `cursor: url(...)` images at 128px (and some WebViews at 64px).
+    // Scale oversized HiDPI cursors cleanly down to <= 64px while preserving hotspot ratio.
+    const MAX_CSS_CURSOR: u32 = 64;
+    let (out_img, hotx, hoty) = if src_w > MAX_CSS_CURSOR || src_h > MAX_CSS_CURSOR {
+        let ratio = (MAX_CSS_CURSOR as f64 / src_w.max(src_h) as f64).min(1.0);
+        let dst_w = ((src_w as f64) * ratio).round().clamp(1.0, MAX_CSS_CURSOR as f64) as u32;
+        let dst_h = ((src_h as f64) * ratio).round().clamp(1.0, MAX_CSS_CURSOR as f64) as u32;
+        let resized = image::imageops::resize(
+            &img,
+            dst_w,
+            dst_h,
+            image::imageops::FilterType::Triangle,
+        );
+        let hx = ((cd.hotx as f64) * ratio)
+            .round()
+            .clamp(0.0, (dst_w.saturating_sub(1)) as f64) as i32;
+        let hy = ((cd.hoty as f64) * ratio)
+            .round()
+            .clamp(0.0, (dst_h.saturating_sub(1)) as f64) as i32;
+        (resized, hx, hy)
+    } else {
+        let hx = cd.hotx.clamp(0, src_w.saturating_sub(1) as i32);
+        let hy = cd.hoty.clamp(0, src_h.saturating_sub(1) as i32);
+        (img, hx, hy)
+    };
+
+    let mut png = Vec::with_capacity(2048);
+    let enc = image::codecs::png::PngEncoder::new(&mut png);
+    enc.write_image(
+        out_img.as_raw(),
+        out_img.width(),
+        out_img.height(),
+        image::ColorType::Rgba8,
+    )
+    .ok()?;
+
+    Some(CachedCursor {
+        id: cd.id.to_string(),
+        hotx,
+        hoty,
+        width: out_img.width(),
+        height: out_img.height(),
+        png_base64: B64.encode(png),
+    })
+}
+
 fn forward_mouse(
     session: &Session<BridgeUi>,
     state: &Arc<BridgeState>,
@@ -1669,9 +1881,22 @@ fn forward_mouse(
     button: u8,
     mods: &ModState,
 ) {
-    let (ox, oy, w, h, _scale) = *state.display_bounds.read().unwrap();
-    let px = ox + (x.clamp(0.0, 1.0) * (w.saturating_sub(1) as f64)).round() as i32;
-    let py = oy + (y.clamp(0.0, 1.0) * (h.saturating_sub(1) as f64)).round() as i32;
+    let (ox, oy, logical_w, logical_h) = state.logical_bounds();
+    let peer_is_windows = state.peer_platform.read().unwrap().as_str() == "windows";
+    // Match official RustDesk `input_model.dart`: Windows accepts `[0, width]` for edge snapping;
+    // macOS / Linux use `[0, width - 1]` in logical coordinates (`dim / scale`).
+    let max_x = if peer_is_windows {
+        logical_w
+    } else {
+        (logical_w - 1.0).max(0.0)
+    };
+    let max_y = if peer_is_windows {
+        logical_h
+    } else {
+        (logical_h - 1.0).max(0.0)
+    };
+    let px = ox + (x.clamp(0.0, 1.0) * max_x).round() as i32;
+    let py = oy + (y.clamp(0.0, 1.0) * max_y).round() as i32;
     let btn_mask = match button {
         0 => MOUSE_BUTTON_LEFT,
         1 => MOUSE_BUTTON_WHEEL,
@@ -1718,8 +1943,8 @@ fn forward_mouse(
             );
         }
         "scroll" => {
-            let sx = dx.round().clamp(-120.0, 120.0) as i32;
-            let sy = dy.round().clamp(-120.0, 120.0) as i32;
+            let sx = dx.round().clamp(-30.0, 30.0) as i32;
+            let sy = dy.round().clamp(-30.0, 30.0) as i32;
             if sx != 0 || sy != 0 {
                 session.send_mouse(
                     MOUSE_TYPE_WHEEL,
@@ -1746,6 +1971,7 @@ fn forward_key(
     alt: bool,
     meta: bool,
     swap_cmd_ctrl: bool,
+    peer_is_mac: bool,
 ) {
     let mut ke = KeyEvent::new();
     ke.down = down;
@@ -1784,7 +2010,8 @@ fn forward_key(
         return;
     }
 
-    if let Some(ch) = dom_code_to_char(code, key_str) {
+    let is_hotkey = eff_ctrl || eff_meta || (alt && !peer_is_mac);
+    if let Some(ch) = resolve_key_char(code, key_str, is_hotkey) {
         ke.set_chr(ch as u32);
         session.send_key_event(&ke);
     }
@@ -1815,15 +2042,26 @@ fn forward_shortcut(session: &Session<BridgeUi>, action: &str, peer_is_mac: bool
             d.set_control_key(m);
             session.send_key_event(&d);
         }
-        let mut press = KeyEvent::new();
-        press.down = true;
-        press.press = true;
-        press.mode = KeyboardMode::Legacy.into();
+        // `legacy_keyboard_mode` dispatches strictly on `down = true` / `down = false`
+        // (ignoring `press`), so send both down and up to avoid leaving keys stuck.
+        let mut key_down = KeyEvent::new();
+        key_down.down = true;
+        key_down.mode = KeyboardMode::Legacy.into();
         for &m in mods {
-            press.modifiers.push(m.into());
+            key_down.modifiers.push(m.into());
         }
-        press.union = Some(target);
-        session.send_key_event(&press);
+        key_down.union = Some(target.clone());
+        session.send_key_event(&key_down);
+
+        let mut key_up = KeyEvent::new();
+        key_up.down = false;
+        key_up.mode = KeyboardMode::Legacy.into();
+        for &m in mods {
+            key_up.modifiers.push(m.into());
+        }
+        key_up.union = Some(target);
+        session.send_key_event(&key_up);
+
         for &m in mods.iter().rev() {
             let mut u = KeyEvent::new();
             u.down = false;
@@ -1966,6 +2204,28 @@ pub(crate) fn dom_code_to_control_key(code: &str) -> Option<ControlKey> {
         _ => return None,
     };
     Some(ck)
+}
+
+/// Resolve the character to transmit in `KeyEvent::Chr`.
+///
+/// - For normal typing (`!is_hotkey`, including Shift/CapsLock/international layouts),
+///   prefer the browser's resolved `key_str` (e.g. `'A'`, `'!'`, `'@'`, `'é'`) because
+///   RustDesk's `legacy_keyboard_mode` types `Chr` directly via `enigo.key_sequence`
+///   on Windows/macOS (which does not apply Shift to a lowercase `'a'`).
+/// - For hotkey combinations (`is_hotkey`, e.g. `Ctrl+C`, `Cmd+Shift+Z`, `Alt+A`),
+///   use the physical key's base ASCII letter/symbol so shortcuts remain layout-independent.
+pub(crate) fn resolve_key_char(code: &str, key_str: Option<&str>, is_hotkey: bool) -> Option<char> {
+    if !is_hotkey {
+        if let Some(s) = key_str {
+            let mut chars = s.chars();
+            if let (Some(c), None) = (chars.next(), chars.next()) {
+                if !c.is_control() {
+                    return Some(c);
+                }
+            }
+        }
+    }
+    dom_code_to_char(code, key_str)
 }
 
 pub(crate) fn dom_code_to_char(code: &str, key_str: Option<&str>) -> Option<char> {

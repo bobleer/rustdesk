@@ -15,6 +15,7 @@
 </head>
 <body>
 <div id="screens"><canvas id="screen" data-stream="0"></canvas></div>
+<img id="remote-cursor" class="hidden" alt="" aria-hidden="true">
 <svg id="tp-cursor" class="hidden" width="24" height="28" viewBox="0 0 24 28" aria-hidden="true">
   <path d="M2 2 21 16 12 17 7 25Z" fill="currentColor" stroke="Canvas" stroke-width="2" stroke-linejoin="round"/>
 </svg>
@@ -23,7 +24,6 @@
   <div id="keys" class="hidden"></div>
   <div id="mouse" class="hidden"></div>
 </div>
-<button type="button" id="capture" class="hidden" aria-label="Capture pointer">◎</button>
 <output id="stats" class="hidden"></output>
 <aside id="files-drawer" class="hidden" aria-label="File Transfer">
   <header class="files-head">

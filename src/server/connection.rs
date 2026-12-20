@@ -4220,15 +4220,13 @@ impl Connection<'_> {
                     Some(misc::Union::ChangeDisplayResolution(dr)) => {
                         if dr.display == -2 {
                             // OpenBitFun adaptive stream ceiling (scales stream without touching OS display mode).
-                            if dr.resolution.width >= 640 && dr.resolution.height >= 360 {
-                                video_service::VIDEO_QOS
-                                    .lock()
-                                    .unwrap()
-                                    .set_max_resolution(
-                                        dr.resolution.width as usize,
-                                        dr.resolution.height as usize,
-                                    );
-                            }
+                            // Sending (0, 0) clears the ceiling back to RustDesk native resolution + adaptive QoS.
+                            let w = dr.resolution.width.max(0) as usize;
+                            let h = dr.resolution.height.max(0) as usize;
+                            video_service::VIDEO_QOS
+                                .lock()
+                                .unwrap()
+                                .set_max_resolution(w, h);
                         } else if !self.view_camera {
                             self.change_resolution(Some(dr.display as _), &dr.resolution);
                         }

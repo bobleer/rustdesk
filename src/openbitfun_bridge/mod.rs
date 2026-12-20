@@ -91,10 +91,89 @@ fn run_host_mode() -> Result<()> {
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     spawn_stdin_eof_watcher(shutdown_tx);
 
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
-    rt.block_on(host::run_host(start, shutdown_rx))
+    #[cfg(target_os = "macos")]
+    {
+        run_host_with_macos_main_loop(start, shutdown_rx)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?;
+        rt.block_on(host::run_host(start, shutdown_rx))
+    }
+}
+
+/// On macOS, RustDesk's `input_service` dispatches all `handle_mouse` and
+/// `handle_key` events onto `dispatch::Queue::main()`, and `get_cursor_data`
+/// queries AppKit's `[NSCursor currentSystemCursor]`. Keep the OS main thread
+/// pumping `CFRunLoopRun()` (which drains GCD's main queue) with a headless
+/// `NSApplicationActivationPolicyProhibited` app while Tokio runs on a worker thread.
+#[cfg(target_os = "macos")]
+fn run_host_with_macos_main_loop(start: Start, shutdown_rx: watch::Receiver<bool>) -> Result<()> {
+    use cocoa::appkit::{NSApp, NSApplication, NSApplicationActivationPolicy};
+    use core_foundation::base::TCFType;
+    use core_foundation::runloop::{
+        kCFRunLoopCommonModes, CFRunLoop, CFRunLoopAddTimer, CFRunLoopRun, CFRunLoopTimer,
+    };
+    use std::sync::{Arc, Mutex};
+
+    unsafe {
+        let app = NSApp();
+        app.setActivationPolicy_(
+            NSApplicationActivationPolicy::NSApplicationActivationPolicyProhibited,
+        );
+    }
+
+    // Keep the main CFRunLoop alive even before any timers/sources attach so
+    // `CFRunLoopRun()` never exits early while waiting for GCD main-queue work.
+    extern "C" fn noop_timer(
+        _timer: core_foundation::runloop::CFRunLoopTimerRef,
+        _info: *mut std::ffi::c_void,
+    ) {
+    }
+    let keepalive_timer = CFRunLoopTimer::new(
+        f64::MAX / 2.0,
+        3600.0,
+        0,
+        0,
+        noop_timer,
+        std::ptr::null_mut(),
+    );
+    let main_rl = CFRunLoop::get_main();
+    unsafe {
+        CFRunLoopAddTimer(
+            main_rl.as_concrete_TypeRef(),
+            keepalive_timer.as_concrete_TypeRef(),
+            kCFRunLoopCommonModes,
+        );
+    }
+
+    let result_slot: Arc<Mutex<Option<Result<()>>>> = Arc::new(Mutex::new(None));
+    let result_for_worker = Arc::clone(&result_slot);
+    let worker = std::thread::Builder::new()
+        .name("openbitfun-rd-runtime".into())
+        .spawn(move || {
+            let res = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .map_err(Into::into)
+                .and_then(|rt| rt.block_on(host::run_host(start, shutdown_rx)));
+            if let Ok(mut guard) = result_for_worker.lock() {
+                *guard = Some(res);
+            }
+            CFRunLoop::get_main().stop();
+        })?;
+
+    unsafe {
+        CFRunLoopRun();
+    }
+    drop(keepalive_timer);
+    let _ = worker.join();
+    match result_slot.lock().ok().and_then(|mut g| g.take()) {
+        Some(res) => res,
+        None => Ok(()),
+    }
 }
 
 fn run_viewer_mode() -> Result<()> {

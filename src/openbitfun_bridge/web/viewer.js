@@ -20,6 +20,7 @@ const token = location.hash.replace(/^#(?:v2\.)?/i, '');
 history.replaceState(null, '', '/');
 
 let surface = document.getElementById('screen');
+const remoteCursorEl = document.getElementById('remote-cursor');
 const statLine = document.getElementById('stats');
 const filesDrawer = document.getElementById('files-drawer');
 const filesPathInput = document.getElementById('files-path');
@@ -151,6 +152,51 @@ let codecPref = null;
 let displayPref = null;
 let sessionCodecs = [];
 
+// RustDesk native cursor cache: maps cursor id -> { dataUrl, css, hotx, hoty, width, height }.
+const cursorCache = new Map();
+let activeCursorId = null;
+let cursorEmbedded = false;
+let remoteCursorPos = null; // { x, y } normalized 0..1
+let lastDesktopPointerMs = 0;
+
+function activeCursorEntry() {
+  return activeCursorId ? cursorCache.get(activeCursorId) || null : null;
+}
+
+function applySurfaceCursor() {
+  if (!surface) return;
+  const viewOnly = Boolean(current?.hello?.viewOnly);
+  if (viewOnly || cursorEmbedded) {
+    surface.style.cursor = 'default';
+    return;
+  }
+  const entry = activeCursorEntry();
+  surface.style.cursor = entry ? entry.css : 'default';
+}
+
+function renderRemoteCursorOverlay() {
+  if (!remoteCursorEl) return;
+  const viewOnly = Boolean(current?.hello?.viewOnly);
+  const desktopActive = !viewOnly && lastDesktopPointerMs > 0 && performance.now() - lastDesktopPointerMs < 400;
+  const entry = activeCursorEntry();
+  if (!current?.live || cursorEmbedded || desktopActive || !remoteCursorPos || !entry) {
+    remoteCursorEl.classList.add('hidden');
+    return;
+  }
+  const pt = controls.normToClient(remoteCursorPos.x, remoteCursorPos.y);
+  if (!pt) {
+    remoteCursorEl.classList.add('hidden');
+    return;
+  }
+  if (remoteCursorEl.src !== entry.dataUrl) {
+    remoteCursorEl.src = entry.dataUrl;
+    remoteCursorEl.width = entry.width;
+    remoteCursorEl.height = entry.height;
+  }
+  remoteCursorEl.style.transform = `translate(${Math.round(pt.x - entry.hotx)}px, ${Math.round(pt.y - entry.hoty)}px)`;
+  remoteCursorEl.classList.remove('hidden');
+}
+
 let barrier = false;
 let pasteSeq = 0;
 let awaitingPaste = null;
@@ -219,15 +265,25 @@ function scheduleResize() {
 const controls = attachControls({
   send: sendJson,
   report,
-  resize: scheduleResize,
+  resize: () => {
+    scheduleResize();
+    renderRemoteCursorOverlay();
+  },
   preparePaste,
+  hasPasteBarrier: () => barrier,
   cancelPaste: () => finishPaste(false),
+  onDesktopPointer: () => {
+    lastDesktopPointerMs = performance.now();
+    if (remoteCursorEl) remoteCursorEl.classList.add('hidden');
+  },
 });
 
 function releaseSession(session) {
   if (!session || session !== current) return;
   finishPaste(false);
   controls.setLive(false);
+  if (remoteCursorEl) remoteCursorEl.classList.add('hidden');
+  if (surface) surface.style.cursor = 'default';
   session.video?.release();
   sound.stop();
   current = null;
@@ -328,8 +384,10 @@ function onText(session, msg) {
       session.accepted = true;
       session.hello = msg;
       session.codec = msg.codec;
+      cursorEmbedded = Boolean(msg.cursorEmbedded);
       session.video = createVideo(session);
       controls.setup(msg);
+      applySurfaceCursor();
       sound.enable(Boolean(msg.audio) && (audioPref ?? true) && !document.hidden);
       if (qualityPref) sendJson(qualityPref);
       if (codecPref) sendJson({ type: 'codec', codec: codecPref });
@@ -353,10 +411,66 @@ function onText(session, msg) {
       }
       break;
     case 'layout':
-      if (session.hello) session.hello.layout = { active: msg.active, displays: msg.displays || [] };
+      if (session.hello) {
+        session.hello.layout = { active: msg.active, displays: msg.displays || [] };
+        if (msg.platform) {
+          session.hello.platform = msg.platform;
+          controls.setHostPlatform(msg.platform);
+          report('ready', {
+            platform: msg.platform,
+            viewOnly: Boolean(session.hello.viewOnly),
+            audio: Boolean(session.hello.audio),
+            nativeTouch: Boolean(session.hello.nativeTouch),
+            engine: session.hello.engine || 'rustdesk',
+            codecs: session.hello.codecs || [],
+          });
+        }
+      }
+      if (typeof msg.cursorEmbedded === 'boolean') {
+        cursorEmbedded = msg.cursorEmbedded;
+        applySurfaceCursor();
+        renderRemoteCursorOverlay();
+      }
       session.video?.release();
       report('layout', { active: msg.active, displays: msg.displays || [], missing: false });
       break;
+    case 'cursorData': {
+      if (msg.id && msg.pngBase64 && msg.width > 0 && msg.height > 0) {
+        const id = String(msg.id);
+        const width = Math.max(1, Math.round(Number(msg.width) || 1));
+        const height = Math.max(1, Math.round(Number(msg.height) || 1));
+        const hotx = Math.max(0, Math.min(width - 1, Math.round(Number(msg.hotx) || 0)));
+        const hoty = Math.max(0, Math.min(height - 1, Math.round(Number(msg.hoty) || 0)));
+        const dataUrl = `data:image/png;base64,${msg.pngBase64}`;
+        cursorCache.set(id, {
+          dataUrl,
+          css: `url("${dataUrl}") ${hotx} ${hoty}, default`,
+          hotx,
+          hoty,
+          width,
+          height,
+        });
+        activeCursorId = id;
+        applySurfaceCursor();
+        renderRemoteCursorOverlay();
+      }
+      break;
+    }
+    case 'cursorId': {
+      if (msg.id) {
+        activeCursorId = String(msg.id);
+        applySurfaceCursor();
+        renderRemoteCursorOverlay();
+      }
+      break;
+    }
+    case 'cursorPos': {
+      if (typeof msg.x === 'number' && typeof msg.y === 'number') {
+        remoteCursorPos = { x: msg.x, y: msg.y };
+        renderRemoteCursorOverlay();
+      }
+      break;
+    }
     case 'stats': {
       lastStats = msg.stats;
       renderStats(lastStats);

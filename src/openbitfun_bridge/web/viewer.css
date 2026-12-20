@@ -5,8 +5,11 @@ html, body, #screens, #screen {
   background: transparent;
 }
 #screens { position: absolute; inset: 0; touch-action: none; transform-origin: top left; }
-#screen { display: block; object-fit: contain; touch-action: none; cursor: none; }
-#screen.local { cursor: default; }
+#screen { display: block; object-fit: contain; touch-action: none; cursor: default; }
+#remote-cursor {
+  position: fixed; left: 0; top: 0; pointer-events: none; z-index: 4;
+  image-rendering: auto; will-change: transform;
+}
 #key-sink {
   position: fixed; left: 0; top: 0; height: 1px; width: 1px; padding: 0; border: none;
   outline: none; opacity: 0; font-size: 16px; pointer-events: none;
@@ -18,14 +21,14 @@ html, body, #screens, #screen {
   filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45));
 }
 #tp-cursor.down { color: Highlight; }
-#input-bar, #stats, #capture { position: fixed; z-index: 10; }
+#input-bar, #stats { position: fixed; z-index: 10; }
 #input-bar {
   left: max(8px, env(safe-area-inset-left));
   right: max(8px, env(safe-area-inset-right));
   bottom: max(8px, env(safe-area-inset-bottom), var(--keyboard-bottom, 0px));
   display: flex; justify-content: flex-end; align-items: flex-end; gap: 6px; pointer-events: none;
 }
-#keys, #mouse, #stats, #capture {
+#keys, #mouse, #stats {
   padding: 4px;
   border: 1px solid color-mix(in srgb, CanvasText 16%, transparent);
   border-radius: 12px;
@@ -59,7 +62,6 @@ button {
 }
 #mouse button { touch-action: none; }
 button:active, button[aria-pressed="true"] { color: HighlightText; background: Highlight; }
-#capture { top: 12px; left: 50%; transform: translateX(-50%); }
 #stats {
   left: max(8px, env(safe-area-inset-left)); top: 8px; padding: 6px 10px;
   white-space: pre-line; max-width: calc(100vw - 16px);

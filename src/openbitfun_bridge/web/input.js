@@ -18,7 +18,9 @@ export function attachInput({
   cursorEl,
   send,
   onPaste,
+  hasPasteBarrier = () => false,
   onReleaseLocal,
+  onDesktopPointer = () => {},
   onZoom = () => {},
   onResize = () => {},
   modifiers = new Map(),
@@ -27,11 +29,13 @@ export function attachInput({
   let hostPlatform = 'macos';
   let live = false;
   let viewOnly = true;
-  let locked = false;
   let trackpad = false;
   let tablet = false;
   let videoW = 1920;
   let videoH = 1080;
+  let wheelAccX = 0;
+  let wheelAccY = 0;
+  let wheelLastMs = 0;
 
   // Virtual cursor normalized position (0..1) for mobile trackpad mode.
   let curX = 0.5;
@@ -84,6 +88,15 @@ export function attachInput({
       x: Math.min(1, Math.max(0, (clientX - r.left) / r.width)),
       y: Math.min(1, Math.max(0, (clientY - r.top) / r.height)),
       outside: clientX < r.left || clientY < r.top || clientX > r.left + r.width || clientY > r.top + r.height,
+    };
+  }
+
+  function normToClient(nx, ny) {
+    const r = containRect();
+    if (!r || !r.width || !r.height) return null;
+    return {
+      x: r.left + Math.min(1, Math.max(0, nx)) * r.width,
+      y: r.top + Math.min(1, Math.max(0, ny)) * r.height,
     };
   }
 
@@ -140,13 +153,13 @@ export function attachInput({
 
   function mouseDown(button) {
     heldButtons.add(button);
-    emitMouse({ action: 'down', button });
+    emitMouse({ action: 'down', button, x: curX, y: curY });
     refreshCursor();
   }
 
   function mouseUp(button) {
     heldButtons.delete(button);
-    emitMouse({ action: 'up', button });
+    emitMouse({ action: 'up', button, x: curX, y: curY });
     refreshCursor();
   }
 
@@ -210,21 +223,18 @@ export function attachInput({
     }
   }
 
-  // ---- Desktop Pointer Events ----
+  // ---- Desktop Pointer Events (RustDesk native absolute positioning) ----
   screens.addEventListener('pointermove', (e) => {
     if (!live || viewOnly) return;
     if (e.pointerType === 'touch') {
       handleTouchMove(e);
       return;
     }
-    if (locked) {
-      if (e.movementX || e.movementY) {
-        emitMouse({ action: 'moveBy', dx: e.movementX, dy: e.movementY });
-      }
-      return;
-    }
     const p = clientToNorm(e.clientX, e.clientY);
-    if (p && !p.outside) moveAbs(p.x, p.y);
+    if (p && !p.outside) {
+      onDesktopPointer();
+      moveAbs(p.x, p.y);
+    }
   }, { passive: true });
 
   screens.addEventListener('pointerdown', (e) => {
@@ -235,12 +245,16 @@ export function attachInput({
       return;
     }
     if (e.button < 0 || e.button > 4) return;
-    if (!locked) {
-      const p = clientToNorm(e.clientX, e.clientY);
-      if (!p || p.outside) return;
-      try { canvas?.setPointerCapture(e.pointerId); } catch {}
-      moveAbs(p.x, p.y);
+    const p = clientToNorm(e.clientX, e.clientY);
+    if (!p || p.outside) return;
+    onDesktopPointer();
+    // Keep hidden IME sink focused on desktop so local CJK/IME composition works seamlessly.
+    if (keySink && document.activeElement !== keySink) {
+      prepareSink();
+      keySink.focus({ preventScroll: true });
     }
+    try { canvas?.setPointerCapture(e.pointerId); } catch {}
+    moveAbs(p.x, p.y);
     mouseDown(e.button);
   });
 
@@ -250,6 +264,11 @@ export function attachInput({
     if (e.pointerType === 'touch') {
       handleTouchUp(e);
       return;
+    }
+    const p = clientToNorm(e.clientX, e.clientY);
+    if (p) {
+      curX = p.x;
+      curY = p.y;
     }
     mouseUp(e.button);
   });
@@ -265,15 +284,35 @@ export function attachInput({
   screens.addEventListener('wheel', (e) => {
     if (!live || viewOnly) return;
     e.preventDefault();
-    const scale = e.deltaMode === 1 ? 3 : e.deltaMode === 2 ? 12 : 0.08;
-    const dx = -e.deltaX * scale;
-    const dy = -e.deltaY * scale;
-    scroll(dx, dy);
-  }, { passive: false });
+    const now = performance.now();
+    if (now - wheelLastMs > 180) {
+      wheelAccX = 0;
+      wheelAccY = 0;
+    }
+    wheelLastMs = now;
+    // Normalize DOM wheel deltas into RustDesk wheel notch units:
+    // ~100px (1 standard mouse click) = 1 notch, while fractional trackpad gestures accumulate smoothly.
+    const unit = e.deltaMode === 1 ? 1 / 3 : e.deltaMode === 2 ? 3 : 1 / 100;
+    wheelAccX += -e.deltaX * unit;
+    wheelAccY += -e.deltaY * unit;
 
-  document.addEventListener('pointerlockchange', () => {
-    locked = document.pointerLockElement === canvas;
-  });
+    const takeSteps = (acc) => {
+      if (Math.abs(acc) >= 1) {
+        return Math.trunc(acc);
+      }
+      if (Math.abs(acc) >= 0.3) {
+        return acc > 0 ? 1 : -1;
+      }
+      return 0;
+    };
+    const sx = takeSteps(wheelAccX);
+    const sy = takeSteps(wheelAccY);
+    if (sx !== 0) wheelAccX = Math.abs(wheelAccX) >= 1 ? wheelAccX - sx : 0;
+    if (sy !== 0) wheelAccY = Math.abs(wheelAccY) >= 1 ? wheelAccY - sy : 0;
+    if (sx !== 0 || sy !== 0) {
+      scroll(Math.max(-12, Math.min(12, sx)), Math.max(-12, Math.min(12, sy)));
+    }
+  }, { passive: false });
 
   // ---- Mobile Virtual Mouse / Touch Handling ----
   function emitTabletContacts(cancelled = false) {
@@ -479,8 +518,12 @@ export function attachInput({
       onReleaseLocal?.();
       return;
     }
-    if (down && isPasteShortcut(e) && !e.shiftKey) {
+    if (down && hasPasteBarrier() && isPasteShortcut(e) && !e.shiftKey) {
       e.preventDefault();
+      // Release any locally pressed modifier keys before synthesizing the remote paste shortcut.
+      for (const code of [...heldKeys]) {
+        if (/^(Control|Meta|OS|Alt|Shift)/.test(code)) keyUp(code);
+      }
       void onPaste?.();
       return;
     }
@@ -593,14 +636,7 @@ export function attachInput({
       visibleArea = area;
       void visibleArea;
     },
-    lockPointer() {
-      if (canvas?.requestPointerLock) {
-        try { canvas.requestPointerLock(); } catch {}
-      }
-    },
-    unlockPointer() {
-      if (document.pointerLockElement) document.exitPointerLock();
-    },
+    normToClient,
     setCanvas(nextCanvas) {
       canvas = nextCanvas;
       refreshCursor();

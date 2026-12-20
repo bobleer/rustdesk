@@ -561,4 +561,51 @@ fn keyboard_and_shortcut_dom_mappings_cover_all_controls() {
     assert_eq!(viewer_bridge::dom_code_to_char("KeyV", None), Some('v'));
     assert_eq!(viewer_bridge::dom_code_to_char("Digit7", None), Some('7'));
     assert_eq!(viewer_bridge::dom_code_to_char("Minus", None), Some('-'));
+
+    // Normal typing preserves shifted uppercase, symbols, and international characters.
+    assert_eq!(viewer_bridge::resolve_key_char("KeyA", Some("A"), false), Some('A'));
+    assert_eq!(viewer_bridge::resolve_key_char("Digit1", Some("!"), false), Some('!'));
+    assert_eq!(viewer_bridge::resolve_key_char("Semicolon", Some(":"), false), Some(':'));
+    assert_eq!(viewer_bridge::resolve_key_char("KeyA", Some("ä"), false), Some('ä'));
+    // Hotkeys always use the physical base ASCII letter regardless of Shift/Option symbol.
+    assert_eq!(viewer_bridge::resolve_key_char("KeyC", Some("C"), true), Some('c'));
+    assert_eq!(viewer_bridge::resolve_key_char("KeyV", Some("√"), true), Some('v'));
+    assert_eq!(viewer_bridge::resolve_key_char("Digit1", Some("!"), true), Some('1'));
+}
+
+#[test]
+fn cursor_png_encoding_scales_oversized_hidpi_cursors_and_preserves_hotspot() {
+    use base::message_proto::CursorData;
+    use hbb_common::base64::{engine::general_purpose::STANDARD as B64, Engine};
+
+    // Normal 32x32 cursor
+    let cd = CursorData {
+        id: 42,
+        hotx: 4,
+        hoty: 6,
+        width: 32,
+        height: 32,
+        colors: vec![255u8; 32 * 32 * 4].into(),
+        ..Default::default()
+    };
+    let encoded = viewer_bridge::encode_cursor_png(&cd).expect("32x32 cursor should encode");
+    assert_eq!(encoded.id, "42");
+    assert_eq!((encoded.width, encoded.height), (32, 32));
+    assert_eq!((encoded.hotx, encoded.hoty), (4, 6));
+    let png = B64.decode(&encoded.png_base64).unwrap();
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+    // Oversized 128x128 HiDPI cursor scales down to 64x64 with proportional hotspot
+    let big = CursorData {
+        id: 99,
+        hotx: 20,
+        hoty: 40,
+        width: 128,
+        height: 128,
+        colors: vec![128u8; 128 * 128 * 4].into(),
+        ..Default::default()
+    };
+    let scaled = viewer_bridge::encode_cursor_png(&big).expect("128x128 cursor should scale");
+    assert_eq!((scaled.width, scaled.height), (64, 64));
+    assert_eq!((scaled.hotx, scaled.hoty), (10, 20));
 }
