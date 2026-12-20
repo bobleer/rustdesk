@@ -416,7 +416,6 @@ class MyTheme {
     ),
     dialogTheme: DialogTheme(
       elevation: 10,
-      backgroundColor: const Color(0xFFFFFFFF),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12.0),
         side: const BorderSide(
@@ -549,7 +548,6 @@ class MyTheme {
     ),
     dialogTheme: DialogTheme(
       elevation: 12,
-      backgroundColor: const Color(0xFF26262A),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12.0),
         side: const BorderSide(
