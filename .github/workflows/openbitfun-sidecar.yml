@@ -342,7 +342,10 @@ jobs:
 
             # Verify OpenBitFun bundle identity & no `rustdesk://` LaunchServices URL scheme collision,
             # and strip any Xcode-injected debug entitlements (such as get-task-allow) via clean ad-hoc
-            # Hardened Runtime signing.
+            # signing WITHOUT `--options runtime`. Combining `--options runtime` (Hardened Runtime /
+            # Library Validation) with `--sign -` (no TeamIdentifier) causes macOS dyld to reject
+            # embedded ad-hoc frameworks (`FlutterMacOS.framework`, etc.) on SIP-enabled Macs.
+            # Real Developer ID `--options runtime` signing happens later in OpenBitFun's release packager.
             BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$STAGE/client/openbitfun-rd.app/Contents/Info.plist")"
             echo "Staged openbitfun-rd.app CFBundleIdentifier=$BUNDLE_ID"
             test "$BUNDLE_ID" = "com.openbitfun.desktop.remote-desktop-client"
@@ -350,12 +353,30 @@ jobs:
               echo "Unexpected CFBundleURLTypes in staged openbitfun-rd.app Info.plist!" >&2
               exit 1
             fi
-            codesign --force --options runtime --entitlements flutter/macos/Runner/Release.entitlements --sign - "$STAGE/client/openbitfun-rd.app/Contents/MacOS/openbitfun-rd"
-            codesign --force --options runtime --entitlements flutter/macos/Runner/Release.entitlements --sign - "$STAGE/client/openbitfun-rd.app"
+            while IFS= read -r -d '' candidate; do
+              [[ "$candidate" == "$STAGE/client/openbitfun-rd.app/Contents/MacOS/openbitfun-rd" ]] && continue
+              file -b "$candidate" | grep -q 'Mach-O' || continue
+              codesign --force --sign - "$candidate"
+            done < <(find "$STAGE/client/openbitfun-rd.app/Contents" -type f -print0)
+            while IFS= read -r nested; do
+              [[ -z "$nested" ]] && continue
+              codesign --force --sign - "$nested"
+            done < <(find "$STAGE/client/openbitfun-rd.app/Contents" -mindepth 1 \( -name '*.framework' -o -name '*.xpc' -o -name '*.appex' \) -type d | awk '{ print length($0), $0 }' | sort -rn | cut -d' ' -f2-)
+            codesign --force --entitlements flutter/macos/Runner/Release.entitlements --sign - "$STAGE/client/openbitfun-rd.app/Contents/MacOS/openbitfun-rd"
+            codesign --force --entitlements flutter/macos/Runner/Release.entitlements --sign - "$STAGE/client/openbitfun-rd.app"
+            codesign --verify --deep --strict --verbose=2 "$STAGE/client/openbitfun-rd.app"
+            if codesign -dv --verbose=4 "$STAGE/client/openbitfun-rd.app/Contents/MacOS/openbitfun-rd" 2>&1 | grep -Eq 'flags=.*runtime'; then
+              echo "Ad-hoc staged openbitfun-rd must not enable Hardened Runtime (breaks Library Validation on SIP-enabled Macs)!" >&2
+              exit 1
+            fi
             if codesign --display --entitlements - --xml "$STAGE/client/openbitfun-rd.app" 2>/dev/null | grep -q 'com.apple.security.get-task-allow'; then
               echo "Unexpected get-task-allow entitlement in staged openbitfun-rd.app!" >&2
               exit 1
             fi
+            # Smoke-test dyld framework loading on the SIP-enabled macOS runner.
+            RD_CLIENT_VER="$("$STAGE/client/openbitfun-rd.app/Contents/MacOS/openbitfun-rd" --version)"
+            echo "Staged openbitfun-rd --version: $RD_CLIENT_VER"
+            test -n "$RD_CLIENT_VER"
           elif [ "${{ matrix.job.platform }}" = "win32" ]; then
             cp -a "flutter/build/windows/${{ matrix.job.flutter_arch }}/runner/Release/." "$STAGE/client/"
             if [ -f target/release/deps/dylib_virtual_display.dll ]; then
