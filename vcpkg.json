@@ -81,7 +81,7 @@
     {
       "name": "ffmpeg",
       "host": false,
-      "platform": "((android | ios | (linux & arm32)) & static)"
+      "platform": "((android | ios | (linux & arm32) | osx) & static)"
     }
   ],
   "vcpkg-configuration": {

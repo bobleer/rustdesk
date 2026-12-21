@@ -136,11 +136,14 @@ jobs:
             https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
           echo "0d29bcd8a5fc617333f4549c7c1f93d1866a4a0915c40359e0a8585bb1a5aa75  $RUNNER_TEMP/nasm-2.16.03-macosx.zip" | shasum -a 256 -c -
           unzip -q -o "$RUNNER_TEMP/nasm-2.16.03-macosx.zip" -d "$RUNNER_TEMP"
+          chmod +x "$RUNNER_TEMP/nasm-2.16.03/nasm"
           sudo mkdir -p /usr/local/bin
           sudo cp "$RUNNER_TEMP/nasm-2.16.03/nasm" /usr/local/bin/nasm
           sudo chmod +x /usr/local/bin/nasm
-          echo "/usr/local/bin" >> "$GITHUB_PATH"
-          /usr/local/bin/nasm --version
+          # Prepend only the isolated nasm dir to PATH (never /usr/local/bin, which
+          # would shadow rustup's $HOME/.cargo/bin with Homebrew's rustc/cargo).
+          echo "$RUNNER_TEMP/nasm-2.16.03" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/nasm-2.16.03/nasm" --version
           echo "MACOSX_DEPLOYMENT_TARGET=12.3" >> "$GITHUB_ENV"
 
       - name: Install LLVM and Clang (Windows)
@@ -316,8 +319,11 @@ jobs:
       - name: Build openbitfun-rustdesk host binary
         shell: bash
         run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          which rustup cargo rustc && rustc --version
           if [ "${{ matrix.job.platform }}" = "darwin" ] && [ "$(uname -m)" != "${{ matrix.job.flutter_arch }}" ]; then
             rustup target add "${{ matrix.job.target }}"
+            ls -la "$VCPKG_ROOT/installed/${{ matrix.job.vcpkg_triplet }}/lib"
             export BINDGEN_EXTRA_CLANG_ARGS="--target=${{ matrix.job.target }} -isysroot $(xcrun --show-sdk-path)"
             cargo build --locked --release \
               --target "${{ matrix.job.target }}" \
@@ -334,6 +340,7 @@ jobs:
       - name: Build native RustDesk Flutter library and desktop client
         shell: bash
         run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
           if [ "${{ matrix.job.platform }}" = "darwin" ] && [ "$(uname -m)" != "${{ matrix.job.flutter_arch }}" ]; then
             export BINDGEN_EXTRA_CLANG_ARGS="--target=${{ matrix.job.target }} -isysroot $(xcrun --show-sdk-path)"
             cargo build --locked --release --lib \
@@ -345,9 +352,23 @@ jobs:
             python3 - <<'PY'
           p = 'flutter/macos/Runner.xcodeproj/project.pbxproj'
           s = open(p).read()
-          s = s.replace('ARCHS = "$(ARCHS_STANDARD)";', 'ARCHS = arm64;')
+          s = s.replace('ARCHS = "$(ARCHS_STANDARD)";', 'ARCHS = arm64;\n\t\t\t\tEXCLUDED_ARCHS = x86_64;')
           s = s.replace('ONLY_ACTIVE_ARCH = YES;', 'ONLY_ACTIVE_ARCH = NO;')
           open(p, 'w').write(s)
+
+          pod = 'flutter/macos/Podfile'
+          ps = open(pod).read()
+          needle = 'flutter_additional_macos_build_settings(target)'
+          inject = (
+              needle + "\n"
+              "    target.build_configurations.each do |config|\n"
+              "      config.build_settings['ARCHS'] = 'arm64'\n"
+              "      config.build_settings['ONLY_ACTIVE_ARCH'] = 'NO'\n"
+              "      config.build_settings['EXCLUDED_ARCHS'] = 'x86_64'\n"
+              "    end"
+          )
+          assert needle in ps, 'Expected Podfile post_install hook not found'
+          open(pod, 'w').write(ps.replace(needle, inject, 1))
           PY
             pushd flutter
             FLUTTER_XCODE_ARCHS="${{ matrix.job.flutter_arch }}" FLUTTER_XCODE_ONLY_ACTIVE_ARCH=NO \
