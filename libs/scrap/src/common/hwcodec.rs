@@ -717,6 +717,29 @@ pub fn check_available_hwcodec() -> String {
     serde_json::to_string(&c).unwrap_or_default()
 }
 
+/// Fast in-process hardware decoder inventory probe for single-session viewer clients.
+/// Unlike `check_available_hwcodec()`, this skips encoder probing and parent-death hooks
+/// so the Flutter client gets VideoToolbox / NVDEC / QSV / D3D11VA / VAAPI decoding from
+/// frame #1 and caches the GPU signature in memory (avoiding repeated `get_gpu_signature()`
+/// calls on UI/codec queries).
+pub fn check_available_hwcodec_decoders() -> String {
+    let c = HwCodecConfig {
+        ram_encode: Vec::new(),
+        ram_decode: Decoder::available_decoders(),
+        #[cfg(feature = "vram")]
+        vram_encode: Vec::new(),
+        #[cfg(feature = "vram")]
+        vram_decode: crate::vram::check_available_vram().1,
+        signature: hwcodec::common::get_gpu_signature(),
+    };
+    log::info!(
+        "hwcodec client decoders ready: ram_decode={}, signature={}",
+        c.ram_decode.len(),
+        c.signature
+    );
+    serde_json::to_string(&c).unwrap_or_default()
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn start_check_process() {
     if !enable_hwcodec_option() || HwCodecConfig::already_set() {

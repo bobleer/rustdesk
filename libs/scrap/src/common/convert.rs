@@ -198,13 +198,14 @@ pub fn convert_to_yuv(
     Ok(())
 }
 
-/// SIMD-accelerated BGRA/ARGB scaling via libyuv for adaptive resolution encoding.
-pub fn scale_bgra(
+/// SIMD-accelerated BGRA/ARGB scaling via libyuv with explicit destination stride.
+pub fn scale_bgra_strided(
     src: &[u8],
     src_stride: usize,
     src_w: usize,
     src_h: usize,
     dst: &mut Vec<u8>,
+    dst_stride: usize,
     dst_w: usize,
     dst_h: usize,
 ) -> ResultType<()> {
@@ -220,16 +221,19 @@ pub fn scale_bgra(
             src_h
         );
     }
-    let dst_stride = dst_w * 4;
+    if dst_stride < dst_w * 4 {
+        bail!("invalid dst_stride {dst_stride} for width {dst_w}");
+    }
     dst.resize(dst_stride * dst_h, 0);
     if src_w == dst_w && src_h == dst_h {
+        let row_bytes = dst_w * 4;
         if src_stride == dst_stride {
             dst[..dst_stride * dst_h].copy_from_slice(&src[..dst_stride * dst_h]);
         } else {
             for row in 0..dst_h {
                 let s = row * src_stride;
                 let d = row * dst_stride;
-                dst[d..d + dst_stride].copy_from_slice(&src[s..s + dst_stride]);
+                dst[d..d + row_bytes].copy_from_slice(&src[s..s + row_bytes]);
             }
         }
         return Ok(());
@@ -252,6 +256,19 @@ pub fn scale_bgra(
         filter,
     ));
     Ok(())
+}
+
+/// SIMD-accelerated BGRA/ARGB scaling via libyuv for tightly packed destination buffers.
+pub fn scale_bgra(
+    src: &[u8],
+    src_stride: usize,
+    src_w: usize,
+    src_h: usize,
+    dst: &mut Vec<u8>,
+    dst_w: usize,
+    dst_h: usize,
+) -> ResultType<()> {
+    scale_bgra_strided(src, src_stride, src_w, src_h, dst, dst_w * 4, dst_w, dst_h)
 }
 
 /// Convert a tightly packed or strided BGRA/RGBA buffer into an encoder's YUV layout.

@@ -652,11 +652,6 @@ fn run(vs: VideoService) -> ResultType<()> {
     let mut video_qos = VIDEO_QOS.lock().unwrap();
     let mut spf = video_qos.spf();
     let mut quality = video_qos.ratio();
-    let (encode_width, encode_height) = if vs.source.is_monitor() {
-        video_qos.adaptive_dimensions(c.width, c.height)
-    } else {
-        (c.width, c.height)
-    };
     let record_incoming = config::option2bool(
         "allow-auto-record-incoming",
         &Config::get_option("allow-auto-record-incoming"),
@@ -665,8 +660,6 @@ fn run(vs: VideoService) -> ResultType<()> {
     drop(video_qos);
     let (mut encoder, encoder_cfg, codec_format, use_i444, recorder) = match setup_encoder(
         &c,
-        encode_width,
-        encode_height,
         sp.name(),
         quality,
         client_record,
@@ -679,16 +672,14 @@ fn run(vs: VideoService) -> ResultType<()> {
         Err(err) => {
             log::error!("Failed to create encoder: {err:?}, fallback to VP9");
             Encoder::set_fallback(&EncoderCfg::VPX(VpxEncoderConfig {
-                width: encode_width as _,
-                height: encode_height as _,
+                width: c.width as _,
+                height: c.height as _,
                 quality,
                 codec: VpxVideoCodecId::VP9,
                 keyframe_interval: None,
             }));
             setup_encoder(
                 &c,
-                encode_width,
-                encode_height,
                 sp.name(),
                 quality,
                 client_record,
@@ -738,7 +729,6 @@ fn run(vs: VideoService) -> ResultType<()> {
     let mut would_block_count = 0u32;
     let mut yuv = Vec::new();
     let mut mid_data = Vec::new();
-    let mut scaled_bgra = Vec::new();
     let mut repeat_encode_counter = 0;
     let repeat_encode_max = 10;
     let mut encode_fail_counter = 0;
@@ -754,8 +744,8 @@ fn run(vs: VideoService) -> ResultType<()> {
         &sp,
         &recorder,
         display_idx,
-        encode_width,
-        encode_height,
+        capture_width,
+        capture_height,
     );
     let (mut second_instant, mut send_counter) = (Instant::now(), 0);
 
@@ -771,24 +761,6 @@ fn run(vs: VideoService) -> ResultType<()> {
             &mut second_instant,
             &sp.name(),
         )?;
-        if vs.source.is_monitor() {
-            let (next_w, next_h) = VIDEO_QOS
-                .lock()
-                .unwrap()
-                .adaptive_dimensions(capture_width, capture_height);
-            if (next_w, next_h) != (encode_width, encode_height)
-                && refresh_allowed(first_frame, encoder_warmed_up, encoder.latency_free())
-            {
-                log::info!(
-                    "switch due to adaptive resolution: {}x{} -> {}x{}",
-                    encode_width,
-                    encode_height,
-                    next_w,
-                    next_h
-                );
-                bail!("SWITCH");
-            }
-        }
         // On macOS, a refresh here would destroy a hardware encoder that has been fed a frame but
         // not yet produced its first packet, restarting the warm-up forever. Defer until it has;
         // one that never does is still switched away from by max_fail_times in handle_one_frame.
@@ -898,41 +870,7 @@ fn run(vs: VideoService) -> ResultType<()> {
                         }
                     }
 
-                    let frame = if (encode_width, encode_height) != (capture_width, capture_height)
-                    {
-                        match &frame {
-                            scrap::Frame::PixelBuffer(pb)
-                                if pb.pixfmt() == scrap::Pixfmt::BGRA
-                                    || pb.pixfmt() == scrap::Pixfmt::RGBA =>
-                            {
-                                let src_stride =
-                                    pb.stride().first().copied().unwrap_or(pb.width() * 4);
-                                scrap::convert::scale_bgra(
-                                    pb.data(),
-                                    src_stride,
-                                    pb.width(),
-                                    pb.height(),
-                                    &mut scaled_bgra,
-                                    encode_width,
-                                    encode_height,
-                                )?;
-                                scrap::convert::convert_raw_to_yuv(
-                                    &scaled_bgra,
-                                    encode_width * 4,
-                                    pb.pixfmt(),
-                                    encode_width,
-                                    encode_height,
-                                    encoder.yuvfmt(),
-                                    &mut yuv,
-                                    &mut mid_data,
-                                )?;
-                                EncodeInput::YUV(&yuv)
-                            }
-                            _ => frame.to(encoder.yuvfmt(), &mut yuv, &mut mid_data)?,
-                        }
-                    } else {
-                        frame.to(encoder.yuvfmt(), &mut yuv, &mut mid_data)?
-                    };
+                    let frame = frame.to(encoder.yuvfmt(), &mut yuv, &mut mid_data)?;
                     static_refresh.on_frame(&frame);
                     let result = handle_one_frame(
                         display_idx,
@@ -944,8 +882,8 @@ fn run(vs: VideoService) -> ResultType<()> {
                         &mut encode_fail_counter,
                         &mut first_frame,
                         &mut encoder_warmed_up,
-                        encode_width,
-                        encode_height,
+                        capture_width,
+                        capture_height,
                     )?;
                     static_refresh.on_frame_encoded(&result);
                     frame_controller.set_send(now, result.send_conn_ids);
@@ -1132,8 +1070,6 @@ impl Drop for Raii {
 
 fn setup_encoder(
     c: &CapturerInfo,
-    encode_width: usize,
-    encode_height: usize,
     name: String,
     quality: f32,
     client_record: bool,
@@ -1150,8 +1086,6 @@ fn setup_encoder(
 )> {
     let encoder_cfg = get_encoder_config(
         &c,
-        encode_width,
-        encode_height,
         name.to_string(),
         quality,
         client_record || record_incoming,
@@ -1167,9 +1101,7 @@ fn setup_encoder(
 }
 
 fn get_encoder_config(
-    #[allow(unused_variables)] c: &CapturerInfo,
-    encode_width: usize,
-    encode_height: usize,
+    c: &CapturerInfo,
     _name: String,
     quality: f32,
     record: bool,
@@ -1189,40 +1121,38 @@ fn get_encoder_config(
     match negotiated_codec {
         CodecFormat::H264 | CodecFormat::H265 => {
             #[cfg(feature = "vram")]
-            if encode_width == c.width && encode_height == c.height {
-                if let Some(feature) = VRamEncoder::try_get(&c.device(), negotiated_codec) {
-                    return EncoderCfg::VRAM(VRamEncoderConfig {
-                        device: c.device(),
-                        width: encode_width,
-                        height: encode_height,
-                        quality,
-                        feature,
-                        keyframe_interval,
-                    });
-                }
+            if let Some(feature) = VRamEncoder::try_get(&c.device(), negotiated_codec) {
+                return EncoderCfg::VRAM(VRamEncoderConfig {
+                    device: c.device(),
+                    width: c.width,
+                    height: c.height,
+                    quality,
+                    feature,
+                    keyframe_interval,
+                });
             }
             #[cfg(feature = "hwcodec")]
             if let Some(hw) = HwRamEncoder::try_get(negotiated_codec) {
                 return EncoderCfg::HWRAM(HwRamEncoderConfig {
                     name: hw.name,
                     mc_name: hw.mc_name,
-                    width: encode_width,
-                    height: encode_height,
+                    width: c.width,
+                    height: c.height,
                     quality,
                     keyframe_interval,
                 });
             }
             EncoderCfg::VPX(VpxEncoderConfig {
-                width: encode_width as _,
-                height: encode_height as _,
+                width: c.width as _,
+                height: c.height as _,
                 quality,
                 codec: VpxVideoCodecId::VP9,
                 keyframe_interval,
             })
         }
         format @ (CodecFormat::VP8 | CodecFormat::VP9) => EncoderCfg::VPX(VpxEncoderConfig {
-            width: encode_width as _,
-            height: encode_height as _,
+            width: c.width as _,
+            height: c.height as _,
             quality,
             codec: if format == CodecFormat::VP8 {
                 VpxVideoCodecId::VP8
@@ -1232,14 +1162,14 @@ fn get_encoder_config(
             keyframe_interval,
         }),
         CodecFormat::AV1 => EncoderCfg::AOM(AomEncoderConfig {
-            width: encode_width as _,
-            height: encode_height as _,
+            width: c.width as _,
+            height: c.height as _,
             quality,
             keyframe_interval,
         }),
         _ => EncoderCfg::VPX(VpxEncoderConfig {
-            width: encode_width as _,
-            height: encode_height as _,
+            width: c.width as _,
+            height: c.height as _,
             quality,
             codec: VpxVideoCodecId::VP9,
             keyframe_interval,

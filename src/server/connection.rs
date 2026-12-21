@@ -4218,16 +4218,7 @@ impl Connection<'_> {
                     }
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     Some(misc::Union::ChangeDisplayResolution(dr)) => {
-                        if dr.display == -2 {
-                            // OpenBitFun adaptive stream ceiling (scales stream without touching OS display mode).
-                            // Sending (0, 0) clears the ceiling back to RustDesk native resolution + adaptive QoS.
-                            let w = dr.resolution.width.max(0) as usize;
-                            let h = dr.resolution.height.max(0) as usize;
-                            video_service::VIDEO_QOS
-                                .lock()
-                                .unwrap()
-                                .set_max_resolution(w, h);
-                        } else if !self.view_camera {
+                        if !self.view_camera {
                             self.change_resolution(Some(dr.display as _), &dr.resolution);
                         }
                     }

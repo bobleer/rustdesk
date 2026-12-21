@@ -78,21 +78,9 @@ pub async fn run_host(start: Start, mut shutdown: watch::Receiver<bool>) -> Resu
         return Err(anyhow!("input_permission_required"));
     }
 
-    // Apply initial adaptive resolution ceiling on RustDesk's real VideoQoS.
-    if start.max_width >= 640 && start.max_height >= 360 {
-        if let Ok(mut qos) = crate::server::video_service::VIDEO_QOS.lock() {
-            qos.set_max_resolution(start.max_width as usize, start.max_height as usize);
-        }
-    }
-
     // Warm hardware codec inventory so RustDesk's real video_service sees VideoToolbox/NVENC/QSV/AMF/VAAPI.
+    // `hardware_inventory()` already runs `check_available_hwcodec()` and commits `HwCodecConfig::set`.
     let _ = hardware_inventory();
-    #[cfg(feature = "hwcodec")]
-    {
-        std::thread::spawn(|| {
-            scrap::hwcodec::check_available_hwcodec();
-        });
-    }
 
     // Start RustDesk's real stuck-key watchdog and server registry.
     crate::common::set_server_running(true);

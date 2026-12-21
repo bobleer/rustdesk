@@ -1,8 +1,9 @@
 //! End-to-end integration and unit tests for the OpenBitFun RustDesk sidecar.
 //!
 //! Exercises genuine RustDesk subsystems:
-//! - `VideoQoS` adaptive resolution + FPS + bitrate adaptation
-//! - `scrap::convert::scale_bgra` SIMD scaling
+//! - Pure upstream `VideoQoS` adaptive FPS + bitrate adaptation
+//! - `scrap::convert::scale_bgra_strided` SIMD scaling (compat rescale for legacy hosts)
+//! - Hardware decoder inventory (`scrap::hwcodec::check_available_hwcodec_decoders`)
 //! - Cross-platform codecs (`HEVC`, `H.264`, `VP9`, `VP8`, `AV1`, `JPEG`)
 //! - Live `server::new()` + `create_tcp_connection()` <-> `viewer_bridge`
 //!   (`Session<BridgeUi>` + `io_loop` + `FileManager` + `clipboard` + `input`)
@@ -30,29 +31,9 @@ use crate::openbitfun_bridge::{
 };
 
 #[test]
-fn adaptive_resolution_scales_under_congestion_and_respects_ceilings() {
-    let mut qos = crate::server::video_qos::VideoQoS::default();
-    // Default ratio (balanced) with 4K capture and 1080p toolbar ceiling -> 1920x1080.
-    qos.set_max_resolution(1920, 1080);
-    assert_eq!(qos.adaptive_dimensions(3840, 2160), (1920, 1080));
-    assert_eq!(qos.adaptive_scale_tier(), 0);
-
-    // 720p ceiling clamps down cleanly with even alignment.
-    qos.set_max_resolution(1280, 720);
-    assert_eq!(qos.adaptive_dimensions(3840, 2160), (1280, 720));
-
-    // Portrait / unusual aspect ratio never falls below 640x360 when source >= 640x360.
-    qos.set_max_resolution(640, 360);
-    let (w, h) = qos.adaptive_dimensions(1920, 1080);
-    assert_eq!((w, h), (640, 360));
-    assert_eq!(w % 2, 0);
-    assert_eq!(h % 2, 0);
-}
-
-#[test]
-fn simd_scale_bgra_produces_expected_dimensions() {
-    let src_w = 1920usize;
-    let src_h = 1080usize;
+fn simd_scale_bgra_strided_handles_downscale_and_legacy_upscale() {
+    let src_w = 1632usize;
+    let src_h = 918usize;
     let mut src = vec![0u8; src_w * src_h * 4];
     for px in src.chunks_exact_mut(4) {
         px[0] = 40;
@@ -61,13 +42,42 @@ fn simd_scale_bgra_produces_expected_dimensions() {
         px[3] = 255;
     }
     let mut dst = Vec::new();
-    scrap::convert::scale_bgra(&src, src_w * 4, src_w, src_h, &mut dst, 1280, 720).unwrap();
-    assert_eq!(dst.len(), 1280 * 720 * 4);
-    // Uniform color field should survive box downscale accurately.
-    let mid = (360 * 1280 + 640) * 4;
+    // Upscale back to 1920x1080 with 64-byte row alignment (macOS texture stride).
+    let dst_w = 1920usize;
+    let dst_h = 1080usize;
+    let dst_stride = (dst_w * 4 + 63) & !63;
+    scrap::convert::scale_bgra_strided(
+        &src,
+        src_w * 4,
+        src_w,
+        src_h,
+        &mut dst,
+        dst_stride,
+        dst_w,
+        dst_h,
+    )
+    .unwrap();
+    assert_eq!(dst.len(), dst_stride * dst_h);
+    let mid = 540 * dst_stride + 960 * 4;
     assert!((dst[mid] as i32 - 40).abs() <= 2);
     assert!((dst[mid + 1] as i32 - 120).abs() <= 2);
     assert!((dst[mid + 2] as i32 - 200).abs() <= 2);
+}
+
+#[cfg(feature = "hwcodec")]
+#[test]
+fn client_hwcodec_decoder_probe_populates_config_without_reprobing() {
+    let raw = scrap::hwcodec::check_available_hwcodec_decoders();
+    assert!(!raw.is_empty());
+    scrap::hwcodec::HwCodecConfig::set(raw);
+    assert!(scrap::hwcodec::HwCodecConfig::already_set());
+    let cfg = scrap::hwcodec::HwCodecConfig::get();
+    #[cfg(target_os = "macos")]
+    assert!(
+        cfg.ram_decode.iter().any(|c| c.name == "hevc" || c.name == "h264"),
+        "expected VideoToolbox decoder in ram_decode: {:?}",
+        cfg.ram_decode
+    );
 }
 
 #[test]
@@ -426,7 +436,7 @@ async fn live_rustdesk_server_and_viewer_bridge_end_to_end() {
         assert_eq!(&resp[split + 4..], download_payload);
     }
 
-    // 4. Verify adaptive resolution/FPS/codec commands propagate to real RustDesk host VIDEO_QOS!
+    // 4. Verify quality/FPS/codec commands propagate cleanly without crashing host VIDEO_QOS.
     ws.send(WsMessage::Text(
         json!({
             "type": "quality",
@@ -447,8 +457,8 @@ async fn live_rustdesk_server_and_viewer_bridge_end_to_end() {
     .unwrap();
     tokio::time::sleep(Duration::from_millis(350)).await;
     {
-        let mut qos = crate::server::video_service::VIDEO_QOS.lock().unwrap();
-        assert_eq!(qos.adaptive_dimensions(3840, 2160), (1280, 720));
+        let qos = crate::server::video_service::VIDEO_QOS.lock().unwrap();
+        assert!(qos.fps() >= 1 && qos.fps() <= 120);
     }
 
     // 5. Verify bidirectional clipboard message delivery over real RustDesk wire protocol!

@@ -2003,6 +2003,9 @@ class ImageModel with ChangeNotifier {
       image?.dispose();
       return;
     }
+    if (image == null) {
+      return;
+    }
     await update(image);
   }
 

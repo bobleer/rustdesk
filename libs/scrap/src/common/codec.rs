@@ -997,7 +997,12 @@ pub fn codec_thread_num(limit: usize) -> usize {
         res = (((max as f64) - avg.one) * 0.5).round() as usize;
     }
     res = std::cmp::min(res, max / 2);
-    res = std::cmp::min(res, memory as usize / 2);
+    // On macOS, sysinfo 0.29 subtracts compressed pages from available_memory(), which
+    // routinely saturates to 0G on 16–64G machines under normal cache/compression usage
+    // and would otherwise starve software decoders down to 1 single CPU thread.
+    if memory > 0 || s.total_memory() < 4 * 1024 * 1024 * 1024 {
+        res = std::cmp::min(res, memory as usize / 2);
+    }
     //  Use common thread count
     res = match res {
         _ if res >= 64 => 64,

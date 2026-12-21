@@ -796,6 +796,17 @@ fn init_openbitfun_flutter_session() {
     config::Config::set_option("enable-lan-discovery".to_string(), "N".to_string());
     config::Config::set_option("enable-abr".to_string(), "Y".to_string());
     config::Config::set_option("enable-hwcodec".to_string(), "Y".to_string());
+    #[cfg(feature = "hwcodec")]
+    {
+        // Populate in-memory hardware decoder inventory (VideoToolbox / NVDEC / QSV /
+        // D3D11VA / VAAPI) and GPU signature once at startup. Without this, isolated
+        // single-session configs always have an empty `_hwcodec` cache, forcing CPU
+        // software decoding and repeating synchronous `get_gpu_signature()` calls.
+        let raw = scrap::hwcodec::check_available_hwcodec_decoders();
+        if !raw.is_empty() {
+            scrap::hwcodec::HwCodecConfig::set(raw);
+        }
+    }
     config::Config::set_option("show-remote-cursor".to_string(), "Y".to_string());
     config::Config::set_option("allow-hide-cm".to_string(), "Y".to_string());
     // Default remote desktop scaling to "Scale adaptive" (fit to window).

@@ -869,6 +869,50 @@ impl InvokeUiSession for FlutterHandler {
     #[inline]
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn on_rgba(&self, display: usize, rgba: &mut scrap::ImageRgb) {
+        // Guard against frame dimension mismatches (e.g. legacy hosts that downscaled
+        // stream frames under congestion without updating PeerInfo.displays, or in-flight
+        // frames during a display resolution switch). Rescaling to the display's expected
+        // dimensions prevents Skia `ImageFromDecompressedData` failures and texture drops.
+        let expected_size = self
+            .peer_info
+            .read()
+            .unwrap()
+            .displays
+            .get(display)
+            .and_then(|d| {
+                if d.width > 0 && d.height > 0 {
+                    Some((d.width as usize, d.height as usize))
+                } else {
+                    None
+                }
+            });
+        if let Some((expected_w, expected_h)) = expected_size {
+            if rgba.w > 0
+                && rgba.h > 0
+                && (rgba.w != expected_w || rgba.h != expected_h)
+            {
+                let src_align = rgba.align();
+                let src_stride = (rgba.w * 4 + src_align - 1) & !(src_align - 1);
+                let dst_stride = (expected_w * 4 + src_align - 1) & !(src_align - 1);
+                let mut scaled = Vec::new();
+                if scrap::convert::scale_bgra_strided(
+                    &rgba.raw,
+                    src_stride,
+                    rgba.w,
+                    rgba.h,
+                    &mut scaled,
+                    dst_stride,
+                    expected_w,
+                    expected_h,
+                )
+                .is_ok()
+                {
+                    rgba.raw = scaled;
+                    rgba.w = expected_w;
+                    rgba.h = expected_h;
+                }
+            }
+        }
         let use_texture_render = self.use_texture_render.load(Ordering::Relaxed);
         self.on_rgba_flutter_texture_render(use_texture_render, display, rgba);
         if !use_texture_render {
