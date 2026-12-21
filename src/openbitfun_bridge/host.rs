@@ -166,15 +166,38 @@ pub async fn run_host(start: Start, mut shutdown: watch::Receiver<bool>) -> Resu
                 }
                 res = rd_udp.recv_from(&mut buf) => res,
             };
-            let Ok((size, peer_addr)) = received else {
-                break;
+            let (size, peer_addr) = match received {
+                Ok(v) => v,
+                Err(err) => {
+                    // On Windows, ICMP Port Unreachable for any closed loopback peer
+                    // (e.g. after closing a file-transfer sub-window or reconnecting)
+                    // surfaces as WSAECONNRESET (10054) on the shared UDP listener.
+                    // Never exit the demux loop on transient datagram errors.
+                    if matches!(
+                        err.kind(),
+                        std::io::ErrorKind::ConnectionReset
+                            | std::io::ErrorKind::ConnectionRefused
+                            | std::io::ErrorKind::Interrupted
+                            | std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::TimedOut
+                    ) {
+                        log::debug!("openbitfun-rustdesk KCP UDP transient recv error: {err}");
+                        continue;
+                    }
+                    log::warn!("openbitfun-rustdesk KCP UDP recv error: {err}");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    continue;
+                }
             };
             if size < std::mem::size_of::<KcpPacketHeader>() {
                 continue;
             }
             let raw = BytesMut::from(&buf[..size]);
             let pkt: KcpPacket = raw.clone().into();
-            let key = (peer_addr, pkt.header().src_session_id());
+            // RustDesk's `KcpStream::connect` sets `src_session_id = 0` and assigns a
+            // random 32-bit `conv` per connection; key by `(peer_addr, conv)` so
+            // reconnects or concurrent streams reusing a loopback port never collide.
+            let key = (peer_addr, pkt.header().conv());
             let is_syn = pkt.header().is_syn();
 
             let existing = sessions.lock().ok().and_then(|map| map.get(&key).cloned());
@@ -193,10 +216,13 @@ pub async fn run_host(start: Start, mut shutdown: watch::Receiver<bool>) -> Resu
                 continue;
             }
 
-            // Cap concurrent unauthenticated/active KCP sessions on loopback.
-            if sessions.lock().map(|m| m.len()).unwrap_or(0) >= 16 {
-                log::warn!("openbitfun-rustdesk KCP session limit reached; ignoring SYN from {peer_addr}");
-                continue;
+            // Prune closed channels and cap concurrent unauthenticated/active KCP sessions on loopback.
+            if let Ok(mut map) = sessions.lock() {
+                map.retain(|_, tx| !tx.is_closed());
+                if map.len() >= 16 {
+                    log::warn!("openbitfun-rustdesk KCP session limit reached; ignoring SYN from {peer_addr}");
+                    continue;
+                }
             }
 
             match KcpStream::prepare_demuxed_accept(

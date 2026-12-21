@@ -2310,7 +2310,19 @@ impl Connection<'_> {
                 }
                 Ok((mut displays, mut primary_display_idx)) => {
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                    let auto_1080p_os_supported = {
+                        #[cfg(target_os = "linux")]
+                        {
+                            crate::platform::linux::is_x11()
+                        }
+                        #[cfg(not(target_os = "linux"))]
+                        {
+                            true
+                        }
+                    };
+                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     if self.keyboard
+                        && auto_1080p_os_supported
                         && std::env::var("OPENBITFUN_RUSTDESK_AUTO_1080P")
                             .ok()
                             .as_deref()

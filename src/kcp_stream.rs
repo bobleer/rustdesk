@@ -149,7 +149,7 @@ impl KcpStream {
     }
 
     /// Prepares a KCP server endpoint that shares an unconnected UDP listener socket with
-    /// an external `(peer_addr, src_session_id)` demuxer. Returns the inbound packet channel
+    /// an external `(peer_addr, conv)` demuxer. Returns the inbound packet channel
     /// immediately so retransmitted handshake packets are routed to this endpoint without
     /// racing `DemuxedKcpAccept::finish`.
     pub async fn prepare_demuxed_accept(
@@ -415,13 +415,14 @@ pub(crate) mod tests {
                     continue;
                 }
                 let pkt: KcpPacket = BytesMut::from(&buf[..size]).into();
-                let key = (peer_addr, pkt.header().src_session_id());
+                let key = (peer_addr, pkt.header().conv());
+                let is_syn = pkt.header().is_syn();
                 let existing = srv_sessions.lock().unwrap().get(&key).cloned();
                 if let Some(tx) = existing {
                     let _ = tx.try_send(pkt);
                     continue;
                 }
-                if !pkt.header().is_syn() {
+                if !is_syn {
                     continue;
                 }
                 let (tx, pending) = KcpStream::prepare_demuxed_accept(
@@ -445,18 +446,19 @@ pub(crate) mod tests {
             }
         });
 
-        // Two sequential sessions over the exact same client socket/port (simulating
-        // controller reconnect over a persistent Link UDP tunnel).
+        // Two sequential sessions over the exact same client socket/port (same peer_addr,
+        // different random KCP `conv`) plus a concurrent second stream (simulating
+        // simultaneous desktop + file-transfer KCP sessions).
+        let shared_client_udp = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        shared_client_udp.connect(server_addr).await.unwrap();
         for round in 0..2 {
-            let client_udp = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
-            client_udp.connect(server_addr).await.unwrap();
             let (_c_guard, mut c_stream) = KcpStream::connect_with_mtu(
-                client_udp,
+                shared_client_udp.clone(),
                 Duration::from_secs(5),
                 Some(OPENBITFUN_KCP_MTU),
             )
             .await
-            .expect("client KCP connect");
+            .expect("client KCP connect over reused socket");
             let (_s_guard, mut s_stream) =
                 tokio::time::timeout(Duration::from_secs(5), accepted_rx.recv())
                     .await
@@ -472,6 +474,39 @@ pub(crate) mod tests {
             let got = c_stream.next_timeout(5000).await.unwrap().unwrap();
             assert_eq!(&got[..], b"ack");
         }
+
+        // Concurrent pair of sessions on separate client sockets.
+        let c1_udp = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let c2_udp = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        c1_udp.connect(server_addr).await.unwrap();
+        c2_udp.connect(server_addr).await.unwrap();
+        let (_g1, mut s1) = KcpStream::connect_with_mtu(
+            c1_udp,
+            Duration::from_secs(5),
+            Some(OPENBITFUN_KCP_MTU),
+        )
+        .await
+        .unwrap();
+        let (_sg1, mut ss1) = tokio::time::timeout(Duration::from_secs(5), accepted_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let (_g2, mut s2) = KcpStream::connect_with_mtu(
+            c2_udp,
+            Duration::from_secs(5),
+            Some(OPENBITFUN_KCP_MTU),
+        )
+        .await
+        .unwrap();
+        let (_sg2, mut ss2) = tokio::time::timeout(Duration::from_secs(5), accepted_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
+        s1.send_bytes(Bytes::from_static(b"stream-1")).await.unwrap();
+        s2.send_bytes(Bytes::from_static(b"stream-2")).await.unwrap();
+        assert_eq!(&ss1.next_timeout(5000).await.unwrap().unwrap()[..], b"stream-1");
+        assert_eq!(&ss2.next_timeout(5000).await.unwrap().unwrap()[..], b"stream-2");
 
         demux.abort();
     }
