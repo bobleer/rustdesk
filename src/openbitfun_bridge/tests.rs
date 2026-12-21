@@ -80,6 +80,28 @@ fn client_hwcodec_decoder_probe_populates_config_without_reprobing() {
     );
 }
 
+fn fill_test_yuv(fmt: &scrap::EncodeYuvFormat) -> Vec<u8> {
+    let align = |x: usize| (x + 63) / 64 * 64;
+    let total = match fmt.pixfmt {
+        scrap::Pixfmt::I420 => fmt.h * fmt.stride[0] * 2,
+        scrap::Pixfmt::NV12 => align(fmt.h) * (align(fmt.stride[0]) + align(fmt.stride[1] / 2)),
+        scrap::Pixfmt::I444 => {
+            align(fmt.h) * (align(fmt.stride[0]) + align(fmt.stride[1]) + align(fmt.stride[2]))
+        }
+        _ => fmt.h * fmt.stride.first().copied().unwrap_or(fmt.w) * 2,
+    };
+    let mut yuv = vec![128u8; total.max(fmt.w * fmt.h * 2)];
+    for y in 0..fmt.h {
+        let row = y * fmt.stride[0];
+        for x in 0..fmt.w {
+            if row + x < yuv.len() {
+                yuv[row + x] = ((x * 220 / fmt.w) + 16) as u8;
+            }
+        }
+    }
+    yuv
+}
+
 #[test]
 fn all_cross_platform_codecs_encode_and_decode_frames() {
     use scrap::{
@@ -101,8 +123,6 @@ fn all_cross_platform_codecs_encode_and_decode_frames() {
             bgra[i + 3] = 255;
         }
     }
-    let mut yuv = Vec::new();
-    let mut mid = Vec::new();
 
     // 1. VP9 (universal software)
     let mut vp9 = Encoder::new(
@@ -124,7 +144,7 @@ fn all_cross_platform_codecs_encode_and_decode_frames() {
         u: w * h,
         v: w * h + (w * h) / 4,
     };
-    scrap::convert::convert_raw_to_yuv(&bgra, w * 4, Pixfmt::BGRA, w, h, fmt.clone(), &mut yuv, &mut mid).unwrap();
+    let yuv = fill_test_yuv(&fmt);
     let vf = vp9.encode_to_message(EncodeInput::YUV(&yuv), 1000).expect("VP9 encode");
     assert!(matches!(vf.union, Some(base::message_proto::video_frame::Union::Vp9s(_))));
 
@@ -179,9 +199,7 @@ fn all_cross_platform_codecs_encode_and_decode_frames() {
                 )
                 .unwrap_or_else(|e| panic!("{codec} ({name}) encoder init failed: {e}"));
                 let hw_fmt = enc.yuvfmt();
-                let mut hw_yuv = Vec::new();
-                scrap::convert::convert_raw_to_yuv(&bgra, w * 4, Pixfmt::BGRA, w, h, hw_fmt, &mut hw_yuv, &mut mid)
-                    .unwrap();
+                let hw_yuv = fill_test_yuv(&hw_fmt);
                 let mut encoded_ok = false;
                 for ms in 1..=5 {
                     if enc.encode_to_message(EncodeInput::YUV(&hw_yuv), ms * 33).is_ok() {

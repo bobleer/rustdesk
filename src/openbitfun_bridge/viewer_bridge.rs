@@ -23,8 +23,8 @@ use base::fs::JobType;
 use base::message_proto::{
     key_event, supported_decoding::PreferCodec, video_frame, AudioFrame, Chroma, Clipboard,
     ClipboardFormat, CodecAbility, ControlKey, CursorData, CursorPosition,
-    DisplayInfo as RdDisplayInfo, DisplayResolution, FileEntry, FileType, KeyEvent, KeyboardMode,
-    Message, Misc, OptionMessage, PeerInfo, Resolution, SupportedDecoding, SwitchDisplay,
+    DisplayInfo as RdDisplayInfo, FileEntry, FileType, KeyEvent, KeyboardMode,
+    Message, Misc, OptionMessage, PeerInfo, SupportedDecoding, SwitchDisplay,
     TerminalResponse, VideoFrame, WindowsSession,
 };
 use hbb_common::{
@@ -114,7 +114,6 @@ struct BridgeState {
     current_codec: RwLock<CodecKind>,
     viewer_codecs: RwLock<Vec<String>>,
     preferred_codec: RwLock<String>,
-    max_resolution: RwLock<(u32, u32)>,
     last_stats: RwLock<Telemetry>,
     cursors: RwLock<HashMap<String, CachedCursor>>,
     current_cursor_id: RwLock<Option<String>>,
@@ -161,7 +160,6 @@ impl BridgeState {
                 "av1".into(),
             ]),
             preferred_codec: RwLock::new("auto".into()),
-            max_resolution: RwLock::new((0, 0)),
             last_stats: RwLock::new(Telemetry::default()),
             cursors: RwLock::new(HashMap::new()),
             current_cursor_id: RwLock::new(None),
@@ -422,10 +420,6 @@ impl InvokeUiSession for BridgeUi {
         }
         if let Some(session) = self.state.session_ref.read().ok().and_then(|g| g.clone()) {
             send_supported_decoding(&session, &self.state);
-            let (mw, mh) = *self.state.max_resolution.read().unwrap();
-            if mw >= 640 && mh >= 360 {
-                send_max_resolution(&session, mw, mh);
-            }
         }
     }
     fn update_privacy_mode(&self) {}
@@ -1337,20 +1331,8 @@ async fn handle_ws_client(
         *p = init_pref.clone();
     }
 
-    // Preserve RustDesk's native resolution / adaptive VideoQoS by default (`0` = no artificial cap).
-    if cfg.max_width >= 640 && cfg.max_height >= 360 {
-        if let Ok(mut mr) = state.max_resolution.write() {
-            *mr = (cfg.max_width, cfg.max_height);
-        }
-    } else if let Ok(mut mr) = state.max_resolution.write() {
-        *mr = (0, 0);
-    }
-
     let session = ensure_rustdesk_session(&session_holder, &state, &cfg);
     apply_codec_preference(&session, &state, &init_pref);
-    if cfg.max_width >= 640 && cfg.max_height >= 360 {
-        send_max_resolution(&session, cfg.max_width, cfg.max_height);
-    }
 
     let host_codecs: Vec<String> = supported_codecs()
         .into_iter()
@@ -1539,22 +1521,11 @@ async fn handle_ws_client(
                         }
                     }
                     WsClientMsg::Quality {
-                        max_width,
-                        max_height,
+                        max_width: _,
+                        max_height: _,
                         target_fps,
                         bitrate_kbps,
                     } => {
-                        if max_width >= 640 && max_height >= 360 {
-                            if let Ok(mut mr) = state.max_resolution.write() {
-                                *mr = (max_width, max_height);
-                            }
-                            send_max_resolution(&session, max_width, max_height);
-                        } else {
-                            if let Ok(mut mr) = state.max_resolution.write() {
-                                *mr = (0, 0);
-                            }
-                            send_max_resolution(&session, 0, 0);
-                        }
                         if target_fps >= 5 {
                             session.set_custom_fps(target_fps.clamp(5, 120) as i32);
                         } else {
@@ -1682,24 +1653,6 @@ async fn handle_ws_client(
     drop(direct_tx);
     writer.abort();
     Ok(())
-}
-
-fn send_max_resolution(session: &Session<BridgeUi>, max_width: u32, max_height: u32) {
-    // Sentinel display == -2 instructs our RustDesk server's connection.rs to update
-    // VIDEO_QOS adaptive stream resolution ceiling without altering the OS physical display mode.
-    let mut misc = Misc::new();
-    misc.set_change_display_resolution(DisplayResolution {
-        display: -2,
-        resolution: hbb_common::protobuf::MessageField::some(Resolution {
-            width: max_width as i32,
-            height: max_height as i32,
-            ..Default::default()
-        }),
-        ..Default::default()
-    });
-    let mut msg = Message::new();
-    msg.set_misc(misc);
-    session.send(Data::Message(msg));
 }
 
 fn send_supported_decoding(session: &Session<BridgeUi>, state: &Arc<BridgeState>) {

@@ -160,8 +160,10 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
                   Container(
                     width: 7,
                     height: 7,
-                    decoration: const BoxDecoration(
-                      color: Color(0xFF9E9EA6),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? const Color(0xFF9E9EA6)
+                          : const Color(0xFF8B95A1),
                       shape: BoxShape.circle,
                     ),
                   ).paddingOnly(right: 8),
@@ -207,8 +209,12 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
                           height: 7,
                           decoration: BoxDecoration(
                             color: secure
-                                ? const Color(0xFF5FC178)
-                                : const Color(0xFFFF930F),
+                                ? (MyTheme.color(context).me ??
+                                    const Color(0xFF5FC178))
+                                : (Theme.of(context).brightness ==
+                                        Brightness.dark
+                                    ? const Color(0xFFFF930F)
+                                    : const Color(0xFFD97706)),
                             shape: BoxShape.circle,
                           ),
                         ).paddingOnly(right: 8),

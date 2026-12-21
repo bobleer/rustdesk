@@ -273,7 +273,18 @@ class MyTheme {
     ),
   );
 
-  static SwitchThemeData switchTheme() {
+  static SwitchThemeData switchThemeLight() {
+    return SwitchThemeData(
+      splashRadius: (isDesktop || isWebDesktop) ? 0 : kRadialReactionRadius,
+      thumbColor: MaterialStateProperty.all(Colors.white),
+      trackColor: MaterialStateProperty.resolveWith((states) =>
+          states.contains(MaterialState.selected)
+              ? accentSolidLight
+              : const Color(0xFFD0D5DD)),
+    );
+  }
+
+  static SwitchThemeData switchThemeDark() {
     return SwitchThemeData(
       splashRadius: (isDesktop || isWebDesktop) ? 0 : kRadialReactionRadius,
       thumbColor: MaterialStateProperty.resolveWith((states) =>
@@ -287,7 +298,17 @@ class MyTheme {
     );
   }
 
-  static RadioThemeData radioTheme() {
+  static RadioThemeData radioThemeLight() {
+    return RadioThemeData(
+      splashRadius: (isDesktop || isWebDesktop) ? 0 : kRadialReactionRadius,
+      fillColor: MaterialStateProperty.resolveWith((states) =>
+          states.contains(MaterialState.selected)
+              ? accentSolidLight
+              : const Color(0xFF5C6672)),
+    );
+  }
+
+  static RadioThemeData radioThemeDark() {
     return RadioThemeData(
       splashRadius: (isDesktop || isWebDesktop) ? 0 : kRadialReactionRadius,
       fillColor: MaterialStateProperty.resolveWith((states) =>
@@ -298,7 +319,20 @@ class MyTheme {
   }
 
   // Checkbox
-  static final CheckboxThemeData checkboxTheme = CheckboxThemeData(
+  static final CheckboxThemeData checkboxThemeLight = CheckboxThemeData(
+    splashRadius: 0,
+    fillColor: MaterialStateProperty.resolveWith((states) =>
+        states.contains(MaterialState.selected) ? accentSolidLight : null),
+    checkColor: MaterialStateProperty.all(Colors.white),
+    side: const BorderSide(color: Color(0xFF8B95A1), width: 1.2),
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.all(
+        Radius.circular(4),
+      ),
+    ),
+  );
+
+  static final CheckboxThemeData checkboxThemeDark = CheckboxThemeData(
     splashRadius: 0,
     fillColor: MaterialStateProperty.resolveWith((states) =>
         states.contains(MaterialState.selected) ? accentSolidDark : null),
@@ -506,9 +540,9 @@ class MyTheme {
         ),
       ),
     ),
-    switchTheme: switchTheme(),
-    radioTheme: radioTheme(),
-    checkboxTheme: checkboxTheme,
+    switchTheme: switchThemeLight(),
+    radioTheme: radioThemeLight(),
+    checkboxTheme: checkboxThemeLight,
     listTileTheme: listTileTheme,
     menuBarTheme: MenuBarThemeData(
         style: MenuStyle(
@@ -639,9 +673,9 @@ class MyTheme {
         ),
       ),
     ),
-    switchTheme: switchTheme(),
-    radioTheme: radioTheme(),
-    checkboxTheme: checkboxTheme,
+    switchTheme: switchThemeDark(),
+    radioTheme: radioThemeDark(),
+    checkboxTheme: checkboxThemeDark,
     listTileTheme: listTileTheme,
     menuBarTheme: MenuBarThemeData(
         style: MenuStyle(
@@ -1004,12 +1038,14 @@ class OverlayDialogManager {
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   const SizedBox(height: 8),
-                  const SizedBox(
+                  SizedBox(
                     width: 24,
                     height: 24,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2.5,
-                      color: MyTheme.accent,
+                    child: Builder(
+                      builder: (ctx) => CircularProgressIndicator(
+                        strokeWidth: 2.5,
+                        color: Theme.of(ctx).colorScheme.primary,
+                      ),
                     ),
                   ),
                   const SizedBox(height: 14),

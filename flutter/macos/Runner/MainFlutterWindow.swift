@@ -95,9 +95,11 @@ class MainFlutterWindow: NSWindow {
         hiddenWindowAtLaunch()
     }
 
-    /// Override window theme.
-    public func setWindowInterfaceMode(window: NSWindow, themeName: String) {
-        window.appearance = NSAppearance(named: themeName == "light" ? .aqua : .darkAqua)
+    /// Override window & application theme so secondary multi-windows and native dialogs match.
+    public func setWindowInterfaceMode(window: NSWindow?, themeName: String) {
+        let appearance = NSAppearance(named: themeName == "light" ? .aqua : .darkAqua)
+        NSApplication.shared.appearance = appearance
+        window?.appearance = appearance
     }
 
     private func enableNativeRelativeMouseMode(channel: FlutterMethodChannel) -> Bool {
@@ -206,11 +208,7 @@ class MainFlutterWindow: NSWindow {
                 case "setWindowTheme":
                     let arg = call.arguments as! [String: Any]
                     let themeName = arg["themeName"] as? String
-                    guard let window = registrar.view?.window else {
-                        result(nil)
-                        return
-                    }
-                    self.setWindowInterfaceMode(window: window,themeName: themeName ?? "light")
+                    self.setWindowInterfaceMode(window: registrar.view?.window, themeName: themeName ?? "light")
                     result(nil)
                     break;
                 case "terminate":

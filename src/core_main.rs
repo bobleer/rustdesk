@@ -832,13 +832,24 @@ fn init_openbitfun_flutter_session() {
         }
     }
     if let Ok(lang) = std::env::var("OPENBITFUN_RUSTDESK_LANG") {
-        let mapped = match lang.trim().to_ascii_lowercase().as_str() {
-            "zh-cn" | "zh_cn" | "zh-hans" | "cn" => Some("zh-cn"),
-            "zh-tw" | "zh_tw" | "zh-hk" | "zh-hant" | "tw" => Some("zh-tw"),
-            "en" | "en-us" | "en_us" | "en-gb" => Some("en"),
-            "ja" | "ja-jp" => Some("ja"),
-            "ko" | "ko-kr" => Some("ko"),
-            _ => None,
+        let lower = lang.trim().to_ascii_lowercase().replace('_', "-");
+        let mapped = if lower == "tw"
+            || lower.starts_with("zh-tw")
+            || lower.starts_with("zh-hk")
+            || lower.starts_with("zh-mo")
+            || lower.contains("hant")
+        {
+            Some("zh-tw")
+        } else if lower == "cn" || lower == "zh" || lower.starts_with("zh-") {
+            Some("zh-cn")
+        } else if lower == "en" || lower.starts_with("en-") {
+            Some("en")
+        } else if lower == "ja" || lower.starts_with("ja-") {
+            Some("ja")
+        } else if lower == "ko" || lower.starts_with("ko-") {
+            Some("ko")
+        } else {
+            None
         };
         if let Some(l) = mapped {
             config::LocalConfig::set_option("lang".to_string(), l.to_string());

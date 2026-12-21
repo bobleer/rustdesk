@@ -42,6 +42,35 @@ bool get kOpenBitFunSession =>
 String get kOpenBitFunTitle =>
     !isWeb ? (Platform.environment['OPENBITFUN_RUSTDESK_TITLE'] ?? '').trim() : '';
 
+Locale? get kOpenBitFunLocale {
+  if (isWeb) return null;
+  final raw = (Platform.environment['OPENBITFUN_RUSTDESK_LANG'] ?? '')
+      .trim()
+      .toLowerCase()
+      .replaceAll('_', '-');
+  if (raw.isEmpty) return null;
+  if (raw == 'tw' ||
+      raw.startsWith('zh-tw') ||
+      raw.startsWith('zh-hk') ||
+      raw.startsWith('zh-mo') ||
+      raw.contains('hant')) {
+    return const Locale('zh', 'TW');
+  }
+  if (raw == 'cn' || raw == 'zh' || raw.startsWith('zh-')) {
+    return const Locale('zh', 'CN');
+  }
+  if (raw == 'en' || raw.startsWith('en-')) {
+    return const Locale('en', 'US');
+  }
+  if (raw == 'ja' || raw.startsWith('ja-')) {
+    return const Locale('ja');
+  }
+  if (raw == 'ko' || raw.startsWith('ko-')) {
+    return const Locale('ko');
+  }
+  return null;
+}
+
 Future<void> main(List<String> args) async {
   earlyAssert();
   WidgetsFlutterBinding.ensureInitialized();
@@ -326,6 +355,7 @@ void runMultiWindow(
   }
   // show window from hidden status
   WindowController.fromWindowId(kWindowId!).show();
+  updateSystemWindowTheme();
 }
 
 void runConnectionManagerScreen() async {
@@ -410,6 +440,7 @@ void _runApp(
       theme: MyTheme.lightTheme,
       darkTheme: MyTheme.darkTheme,
       themeMode: themeMode,
+      locale: kOpenBitFunLocale,
       home: home,
       localizationsDelegates: const [
         GlobalMaterialLocalizations.delegate,
@@ -547,6 +578,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
           theme: MyTheme.lightTheme,
           darkTheme: MyTheme.darkTheme,
           themeMode: MyTheme.currentThemeMode(),
+          locale: kOpenBitFunLocale,
           home: isDesktop
               ? const DesktopTabPage()
               : isWeb
