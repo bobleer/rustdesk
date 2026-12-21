@@ -193,6 +193,7 @@ fn run_viewer_mode() -> Result<()> {
         emit_event(&Event::Ready {
             port: web_port,
             rustdesk_port: None,
+            rustdesk_udp_port: None,
             protocol: PROTOCOL,
             input: true,
             hevc: true,

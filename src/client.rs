@@ -436,6 +436,40 @@ impl Client {
         if config::is_incoming_only() && !is_switch_sides_back(conn_type, &interface).await {
             bail!("Incoming only mode");
         }
+        // OpenBitFun native Link UDP KCP tunnel: connect directly via RustDesk's
+        // native KCP stream over loopback UDP while preserving a stable device key
+        // in `peer` for per-device PeerConfig persistence.
+        if let Ok(kcp_addr_raw) = std::env::var("OPENBITFUN_RUSTDESK_KCP_ADDR") {
+            let kcp_addr = kcp_addr_raw.trim();
+            if !kcp_addr.is_empty() {
+                let target: SocketAddr = kcp_addr
+                    .parse()
+                    .map_err(|e| anyhow!("invalid OPENBITFUN_RUSTDESK_KCP_ADDR '{kcp_addr}': {e}"))?;
+                let bind_addr = if target.is_ipv6() { "[::1]:0" } else { "127.0.0.1:0" };
+                let udp = UdpSocket::bind(bind_addr).await?;
+                udp.connect(target).await?;
+                let mtu = std::env::var("OPENBITFUN_RUSTDESK_KCP_MTU")
+                    .ok()
+                    .and_then(|v| v.trim().parse::<i32>().ok())
+                    .filter(|&v| (512..=1400).contains(&v))
+                    .unwrap_or(crate::kcp_stream::OPENBITFUN_KCP_MTU);
+                let (kcp, stream) = KcpStream::connect_with_mtu(
+                    Arc::new(udp),
+                    Duration::from_millis(CONNECT_TIMEOUT),
+                    Some(mtu),
+                )
+                .await
+                .map_err(|err| {
+                    log::debug!("Failed to connect OpenBitFun KCP stream to {target}: {err}");
+                    anyhow!(err)
+                })?;
+                return Ok((
+                    (stream, true, None, Some(kcp), "KCP"),
+                    (0, "".to_owned()),
+                    false,
+                ));
+            }
+        }
         // to-do: remember the port for each peer, so that we can retry easier
         if hbb_common::is_ip_str(peer) {
             return Ok((

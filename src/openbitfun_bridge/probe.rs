@@ -15,8 +15,38 @@ pub struct HardwareEncoderInventory {
 
 static HW_INVENTORY: OnceLock<HardwareEncoderInventory> = OnceLock::new();
 
+/// Persistent app namespace storing only the host hardware-codec cache (`_hwcodec.toml`),
+/// isolated from standalone RustDesk installs and free of session credentials.
+const HOST_CACHE_APP_NAME: &str = "openbitfun-rd-host";
+
 pub fn hardware_inventory() -> &'static HardwareEncoderInventory {
     HW_INVENTORY.get_or_init(detect_hardware_encoders)
+}
+
+/// Ensures the persistent host `_hwcodec.toml` namespace is selected before warming the
+/// hardware codec inventory. Must be called before `init_isolated_config` switches to an
+/// ephemeral per-session directory so subsequent launches reuse the cached GPU inventory
+/// instead of repeating the ~2s cold encoder/decoder probe.
+pub fn warm_hardware_inventory_with_cache() -> &'static HardwareEncoderInventory {
+    if let Some(hw) = HW_INVENTORY.get() {
+        return hw;
+    }
+    let prev = hbb_common::config::APP_NAME
+        .read()
+        .ok()
+        .map(|n| n.clone());
+    if let Ok(mut name) = hbb_common::config::APP_NAME.write() {
+        *name = HOST_CACHE_APP_NAME.to_string();
+    }
+    let dir = hbb_common::config::Config::path("");
+    let _ = std::fs::create_dir_all(&dir);
+    let hw = hardware_inventory();
+    if let Some(prev) = prev {
+        if let Ok(mut name) = hbb_common::config::APP_NAME.write() {
+            *name = prev;
+        }
+    }
+    hw
 }
 
 #[cfg(feature = "hwcodec")]
@@ -24,9 +54,11 @@ fn detect_hardware_encoders() -> HardwareEncoderInventory {
     use scrap::hwcodec::{check_available_hwcodec, HwCodecConfig, HwRamEncoder};
     use scrap::CodecFormat;
 
-    let raw = check_available_hwcodec();
-    if !raw.is_empty() {
-        HwCodecConfig::set(raw);
+    if HwCodecConfig::try_load_cached().is_none() {
+        let raw = check_available_hwcodec();
+        if !raw.is_empty() {
+            HwCodecConfig::set(raw);
+        }
     }
     let hevc_name = HwRamEncoder::try_get(CodecFormat::H265).map(|c| c.name);
     let h264_name = HwRamEncoder::try_get(CodecFormat::H264).map(|c| c.name);
@@ -65,7 +97,7 @@ pub fn supported_codecs() -> Vec<CodecKind> {
 
 pub fn run_probe(request_screen: bool, request_input: bool) -> Probe {
     let (screen, input, portal) = check_permissions(request_screen, request_input);
-    let hw = hardware_inventory();
+    let hw = warm_hardware_inventory_with_cache();
     let mut hardware_codecs = Vec::new();
     if hw.hevc_name.is_some() {
         hardware_codecs.push("hevc".to_string());

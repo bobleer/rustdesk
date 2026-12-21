@@ -587,6 +587,84 @@ pub fn set_last_changed_resolution(display_name: &str, original: (i32, i32), cha
 }
 
 #[inline]
+pub fn has_changed_resolution(display_name: &str) -> bool {
+    CHANGED_RESOLUTIONS
+        .read()
+        .unwrap()
+        .contains_key(display_name)
+}
+
+#[inline]
+pub fn clear_changed_resolution(display_name: &str) {
+    CHANGED_RESOLUTIONS.write().unwrap().remove(display_name);
+}
+
+/// Chooses the best native OS 1080p-class resolution for a higher-resolution display
+/// (e.g. 4K/5K/2K -> 1920x1080 for 16:9, 1920x1200 for 16:10, 1080x1920 for portrait).
+///
+/// Returns `None` when the display is already at or below 1080p-class (`<= 1920x1200`)
+/// or when the OS does not expose a suitable non-distorting 1080p-class mode.
+pub fn select_default_1080p_resolution(
+    current: (i32, i32),
+    available: &[Resolution],
+) -> Option<(i32, i32)> {
+    const MAX_LONG: i32 = 1920;
+    const MAX_SHORT: i32 = 1200;
+    const MIN_LONG: i32 = 1280;
+    const MIN_SHORT: i32 = 720;
+    const MAX_ASPECT_DIFF: f64 = 0.06;
+
+    let (cur_w, cur_h) = current;
+    if cur_w <= 0 || cur_h <= 0 {
+        return None;
+    }
+    let cur_long = cur_w.max(cur_h);
+    let cur_short = cur_w.min(cur_h);
+    if cur_long <= MAX_LONG && cur_short <= MAX_SHORT {
+        return None;
+    }
+
+    let cur_landscape = cur_w >= cur_h;
+    let cur_ratio = (cur_w as f64) / (cur_h as f64);
+
+    let mut best_aspect_match: Option<((i32, i32), i64, f64)> = None;
+    let mut exact_1080p: Option<(i32, i32)> = None;
+
+    for mode in available {
+        let (w, h) = (mode.width, mode.height);
+        if w <= 0 || h <= 0 || (w >= h) != cur_landscape {
+            continue;
+        }
+        let long = w.max(h);
+        let short = w.min(h);
+        if !(MIN_LONG..=MAX_LONG).contains(&long) || !(MIN_SHORT..=MAX_SHORT).contains(&short) {
+            continue;
+        }
+        if long == 1920 && short == 1080 {
+            exact_1080p = Some((w, h));
+        }
+        let ratio = (w as f64) / (h as f64);
+        let aspect_diff = (ratio - cur_ratio).abs();
+        if aspect_diff <= MAX_ASPECT_DIFF {
+            let area = (w as i64) * (h as i64);
+            let replace = match best_aspect_match {
+                None => true,
+                Some((_, best_area, best_diff)) => {
+                    area > best_area || (area == best_area && aspect_diff < best_diff)
+                }
+            };
+            if replace {
+                best_aspect_match = Some(((w, h), area, aspect_diff));
+            }
+        }
+    }
+
+    best_aspect_match
+        .map(|(dims, _, _)| dims)
+        .or(exact_1080p)
+}
+
+#[inline]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn restore_resolutions() {
     for (name, res) in CHANGED_RESOLUTIONS.read().unwrap().iter() {
@@ -1209,5 +1287,75 @@ mod wayland_layout_tests {
         l.observe(&rotated);
         l.reset_baseline(rotated.clone());
         assert!(!l.edge(&rotated, false, 0));
+    }
+}
+
+#[cfg(test)]
+mod default_1080p_tests {
+    use super::{select_default_1080p_resolution, Resolution};
+
+    fn modes(pairs: &[(i32, i32)]) -> Vec<Resolution> {
+        pairs
+            .iter()
+            .map(|&(width, height)| Resolution {
+                width,
+                height,
+                ..Default::default()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn selects_1080p_for_4k_and_2k_landscape_16_9() {
+        let avail = modes(&[
+            (3840, 2160),
+            (2560, 1440),
+            (1920, 1080),
+            (1600, 900),
+            (1280, 720),
+        ]);
+        assert_eq!(
+            select_default_1080p_resolution((3840, 2160), &avail),
+            Some((1920, 1080))
+        );
+        assert_eq!(
+            select_default_1080p_resolution((2560, 1440), &avail),
+            Some((1920, 1080))
+        );
+    }
+
+    #[test]
+    fn preserves_16_10_and_portrait_aspect_ratios() {
+        let avail_16_10 = modes(&[
+            (2880, 1800),
+            (2560, 1600),
+            (1920, 1200),
+            (1920, 1080),
+            (1680, 1050),
+        ]);
+        assert_eq!(
+            select_default_1080p_resolution((2880, 1800), &avail_16_10),
+            Some((1920, 1200))
+        );
+
+        let avail_portrait = modes(&[(2160, 3840), (1440, 2560), (1080, 1920), (1920, 1080)]);
+        assert_eq!(
+            select_default_1080p_resolution((2160, 3840), &avail_portrait),
+            Some((1080, 1920))
+        );
+    }
+
+    #[test]
+    fn leaves_1080p_and_single_mode_displays_untouched() {
+        let avail = modes(&[(1920, 1080), (1600, 900), (1280, 720)]);
+        assert_eq!(select_default_1080p_resolution((1920, 1080), &avail), None);
+        assert_eq!(select_default_1080p_resolution((1920, 1200), &avail), None);
+        assert_eq!(select_default_1080p_resolution((1512, 982), &avail), None);
+
+        let single_virtual = modes(&[(3736, 2036)]);
+        assert_eq!(
+            select_default_1080p_resolution((3736, 2036), &single_virtual),
+            None
+        );
     }
 }

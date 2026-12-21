@@ -4,19 +4,28 @@
 //! Zero public rendezvous/relay servers are contacted. All configuration lives
 //! in an isolated ephemeral directory (`RUSTDESK_CONFIG_DIR`) cleaned up on exit.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use hbb_common::{
     anyhow::{anyhow, Result},
+    bytes::BytesMut,
     config::Config,
     log,
-    tokio::{self, net::TcpListener, sync::watch},
+    tokio::{
+        self,
+        net::{TcpListener, UdpSocket},
+        sync::{mpsc, watch},
+    },
 };
+use kcp_sys::packet_def::{KcpPacket, KcpPacketHeader};
 
+use crate::kcp_stream::{KcpStream, OPENBITFUN_KCP_MTU};
 use crate::openbitfun_bridge::{
     emit_event,
-    probe::{hardware_inventory, run_probe, supported_codecs},
+    probe::{run_probe, supported_codecs},
     protocol::{Event, Start, ViewerStart, ENGINE_NAME, PROTOCOL},
     viewer_bridge,
 };
@@ -61,9 +70,8 @@ pub fn init_isolated_config(role: &str, password: Option<&str>, view_only: bool)
 }
 
 pub async fn run_host(start: Start, mut shutdown: watch::Receiver<bool>) -> Result<()> {
-    let config_dir = init_isolated_config("host", Some(&start.token), start.view_only)?;
-    let _cleanup = TempDirGuard(config_dir);
-
+    // Run permission + hardware codec probe first using the persistent `openbitfun-rd-host`
+    // `_hwcodec.toml` cache, before switching APP_NAME to the isolated ephemeral session dir.
     let probe = run_probe(false, false);
     if !probe.screen && !probe.portal {
         emit_event(&Event::Error {
@@ -78,28 +86,38 @@ pub async fn run_host(start: Start, mut shutdown: watch::Receiver<bool>) -> Resu
         return Err(anyhow!("input_permission_required"));
     }
 
-    // Warm hardware codec inventory so RustDesk's real video_service sees VideoToolbox/NVENC/QSV/AMF/VAAPI.
-    // `hardware_inventory()` already runs `check_available_hwcodec()` and commits `HwCodecConfig::set`.
-    let _ = hardware_inventory();
+    let config_dir = init_isolated_config("host", Some(&start.token), start.view_only)?;
+    let _cleanup = TempDirGuard(config_dir);
+
+    if start.max_width == 0 && start.max_height == 0 {
+        std::env::set_var("OPENBITFUN_RUSTDESK_AUTO_1080P", "1");
+    } else {
+        std::env::remove_var("OPENBITFUN_RUSTDESK_AUTO_1080P");
+    }
 
     // Start RustDesk's real stuck-key watchdog and server registry.
     crate::common::set_server_running(true);
     crate::server::input_service::fix_key_down_timeout_loop();
     let server = crate::server::new();
 
-    // Bind loopback TCP listener for real RustDesk protocol connections.
+    // Bind loopback TCP listener (used by mobile/browser WebView bridge and local tests).
     let rd_listener = TcpListener::bind("127.0.0.1:0").await?;
     let rd_port = rd_listener.local_addr()?.port();
-    log::info!("openbitfun-rustdesk host listening on 127.0.0.1:{rd_port}");
+    log::info!("openbitfun-rustdesk host TCP listening on 127.0.0.1:{rd_port}");
 
-    let server_for_accept = server.clone();
-    let mut rd_shutdown = shutdown.clone();
-    let rd_task = tokio::spawn(async move {
+    // Bind loopback UDP listener for RustDesk native KCP connections over OpenBitFun Link UDP.
+    let rd_udp = Arc::new(UdpSocket::bind("127.0.0.1:0").await?);
+    let rd_udp_port = rd_udp.local_addr()?.port();
+    log::info!("openbitfun-rustdesk host KCP UDP listening on 127.0.0.1:{rd_udp_port}");
+
+    let server_for_tcp = server.clone();
+    let mut rd_tcp_shutdown = shutdown.clone();
+    let rd_tcp_task = tokio::spawn(async move {
         loop {
             tokio::select! {
                 biased;
-                _ = rd_shutdown.changed() => {
-                    if *rd_shutdown.borrow() {
+                _ = rd_tcp_shutdown.changed() => {
+                    if *rd_tcp_shutdown.borrow() {
                         break;
                     }
                 }
@@ -109,7 +127,7 @@ pub async fn run_host(start: Start, mut shutdown: watch::Receiver<bool>) -> Resu
                     let local_addr = stream
                         .local_addr()
                         .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], rd_port)));
-                    let srv = server_for_accept.clone();
+                    let srv = server_for_tcp.clone();
                     tokio::spawn(async move {
                         let wrapped = hbb_common::Stream::from(stream, local_addr);
                         // Direct loopback connection (OpenBitFun Link encrypts the inter-device tunnel).
@@ -123,9 +141,108 @@ pub async fn run_host(start: Start, mut shutdown: watch::Receiver<bool>) -> Resu
                         )
                         .await
                         {
-                            log::debug!("rustdesk host connection ended: {err}");
+                            log::debug!("rustdesk host TCP connection ended: {err}");
                         }
                     });
+                }
+            }
+        }
+    });
+
+    let server_for_kcp = server.clone();
+    let mut rd_kcp_shutdown = shutdown.clone();
+    let rd_kcp_task = tokio::spawn(async move {
+        let sessions: Arc<Mutex<HashMap<(SocketAddr, u32), mpsc::Sender<KcpPacket>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let mut buf = vec![0u8; 2048];
+        loop {
+            let received = tokio::select! {
+                biased;
+                _ = rd_kcp_shutdown.changed() => {
+                    if *rd_kcp_shutdown.borrow() {
+                        break;
+                    }
+                    continue;
+                }
+                res = rd_udp.recv_from(&mut buf) => res,
+            };
+            let Ok((size, peer_addr)) = received else {
+                break;
+            };
+            if size < std::mem::size_of::<KcpPacketHeader>() {
+                continue;
+            }
+            let raw = BytesMut::from(&buf[..size]);
+            let pkt: KcpPacket = raw.clone().into();
+            let key = (peer_addr, pkt.header().src_session_id());
+            let is_syn = pkt.header().is_syn();
+
+            let existing = sessions.lock().ok().and_then(|map| map.get(&key).cloned());
+            if let Some(tx) = existing {
+                match tx.try_send(pkt) {
+                    Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => continue,
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        if let Ok(mut map) = sessions.lock() {
+                            map.remove(&key);
+                        }
+                    }
+                }
+            }
+
+            if !is_syn {
+                continue;
+            }
+
+            // Cap concurrent unauthenticated/active KCP sessions on loopback.
+            if sessions.lock().map(|m| m.len()).unwrap_or(0) >= 16 {
+                log::warn!("openbitfun-rustdesk KCP session limit reached; ignoring SYN from {peer_addr}");
+                continue;
+            }
+
+            match KcpStream::prepare_demuxed_accept(
+                rd_udp.clone(),
+                peer_addr,
+                raw,
+                Some(OPENBITFUN_KCP_MTU),
+            )
+            .await
+            {
+                Ok((tx, pending)) => {
+                    if let Ok(mut map) = sessions.lock() {
+                        map.insert(key, tx);
+                    }
+                    let srv = server_for_kcp.clone();
+                    let sessions_bg = Arc::clone(&sessions);
+                    tokio::spawn(async move {
+                        match pending.finish(Duration::from_secs(12)).await {
+                            Ok((_kcp_guard, stream)) => {
+                                let meta = crate::server::ConnectionMeta {
+                                    is_kcp: true,
+                                    ..Default::default()
+                                };
+                                if let Err(err) = crate::server::create_tcp_connection(
+                                    srv,
+                                    stream,
+                                    peer_addr,
+                                    false,
+                                    meta,
+                                )
+                                .await
+                                {
+                                    log::debug!("rustdesk host KCP connection ended: {err}");
+                                }
+                            }
+                            Err(err) => {
+                                log::debug!("rustdesk host KCP accept from {peer_addr} failed: {err}");
+                            }
+                        }
+                        if let Ok(mut map) = sessions_bg.lock() {
+                            map.remove(&key);
+                        }
+                    });
+                }
+                Err(err) => {
+                    log::debug!("Failed to prepare demuxed KCP accept from {peer_addr}: {err}");
                 }
             }
         }
@@ -163,6 +280,7 @@ pub async fn run_host(start: Start, mut shutdown: watch::Receiver<bool>) -> Resu
     emit_event(&Event::Ready {
         port: primary_port,
         rustdesk_port: Some(rd_port),
+        rustdesk_udp_port: Some(rd_udp_port),
         protocol: PROTOCOL,
         input: probe.input,
         hevc: probe.hevc,
@@ -180,7 +298,11 @@ pub async fn run_host(start: Start, mut shutdown: watch::Receiver<bool>) -> Resu
     if let Some(handle) = bridge_handle {
         let _ = handle.await;
     }
-    rd_task.abort();
+    rd_tcp_task.abort();
+    rd_kcp_task.abort();
+    // Always restore any auto-switched or user-changed display resolution before exiting.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    crate::server::display_service::restore_resolutions();
     // Release any held keys on the host cleanly before process exit.
     crate::server::input_service::fix_key_down_timeout(true);
     let _ = Arc::strong_count(&server);

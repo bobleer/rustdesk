@@ -525,7 +525,7 @@ impl HwCodecConfig {
         let config = serde_json::from_str(&config).unwrap_or_default();
         log::info!("set hwcodec config");
         log::debug!("{config:?}");
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         hbb_common::config::common_store(
             &HwCodecConfig2 {
                 config: serde_json::to_string_pretty(&config).unwrap_or_default(),
@@ -534,6 +534,36 @@ impl HwCodecConfig {
         );
         *CONFIG.lock().unwrap() = Some(config);
         *CONFIG_SET_BY_IPC.lock().unwrap() = true;
+    }
+
+    /// Loads a persisted `_hwcodec` cache if present and matching the current GPU
+    /// signature. Returns `Some` on a verified cache hit (avoiding expensive cold
+    /// encoder/decoder probing on subsequent launches).
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn try_load_cached() -> Option<HwCodecConfig> {
+        if let Some(c) = CONFIG.lock().unwrap().clone() {
+            if *CONFIG_SET_BY_IPC.lock().unwrap() {
+                return Some(c);
+            }
+        }
+        let raw = hbb_common::config::common_load::<HwCodecConfig2>("_hwcodec");
+        if raw.config.trim().is_empty() {
+            return None;
+        }
+        let c: HwCodecConfig = serde_json::from_str(&raw.config).ok()?;
+        let new_signature = hwcodec::common::get_gpu_signature();
+        if c.signature != new_signature {
+            log::info!(
+                "cached hwcodec gpu signature changed, {} -> {}",
+                c.signature,
+                new_signature
+            );
+            return None;
+        }
+        log::info!("loaded cached hwcodec config (signature={})", c.signature);
+        *CONFIG.lock().unwrap() = Some(c.clone());
+        *CONFIG_SET_BY_IPC.lock().unwrap() = true;
+        Some(c)
     }
 
     pub fn get() -> HwCodecConfig {

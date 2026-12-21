@@ -2308,7 +2308,81 @@ impl Connection<'_> {
                 Err(err) => {
                     res.set_error(format!("{}", err));
                 }
-                Ok((displays, primary_display_idx)) => {
+                Ok((mut displays, mut primary_display_idx)) => {
+                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                    if self.keyboard
+                        && std::env::var("OPENBITFUN_RUSTDESK_AUTO_1080P")
+                            .ok()
+                            .as_deref()
+                            == Some("1")
+                    {
+                        if let Some(d) = displays.get(primary_display_idx).cloned() {
+                            let name = d.name.clone();
+                            #[cfg(windows)]
+                            let is_virtual =
+                                virtual_display_manager::rustdesk_idd::is_virtual_display(&name)
+                                    || virtual_display_manager::amyuni_idd::is_my_display(&name);
+                            #[cfg(not(windows))]
+                            let is_virtual = false;
+                            if !is_virtual
+                                && !super::display_service::has_changed_resolution(&name)
+                            {
+                                if let Ok(cur_res) = crate::platform::current_resolution(&name) {
+                                    let cur = (cur_res.width, cur_res.height);
+                                    let available = crate::platform::resolutions(&name);
+                                    if let Some((tw, th)) =
+                                        super::display_service::select_default_1080p_resolution(
+                                            cur, &available,
+                                        )
+                                    {
+                                        super::display_service::set_last_changed_resolution(
+                                            &name,
+                                            cur,
+                                            (tw, th),
+                                        );
+                                        match crate::platform::change_resolution(
+                                            &name,
+                                            tw as usize,
+                                            th as usize,
+                                        ) {
+                                            Ok(()) => {
+                                                log::info!(
+                                                    "Auto-switched primary display '{}' from {}x{} to {}x{} for remote desktop",
+                                                    name,
+                                                    cur.0,
+                                                    cur.1,
+                                                    tw,
+                                                    th
+                                                );
+                                                tokio::time::sleep(Duration::from_millis(120)).await;
+                                                if let Ok((refreshed, refreshed_primary)) =
+                                                    super::display_service::update_get_sync_displays_on_login()
+                                                        .await
+                                                {
+                                                    displays = refreshed;
+                                                    primary_display_idx = refreshed_primary;
+                                                }
+                                            }
+                                            Err(err) => {
+                                                super::display_service::clear_changed_resolution(
+                                                    &name,
+                                                );
+                                                log::warn!(
+                                                    "Auto-1080p resolution switch for '{}' ({}x{} -> {}x{}) skipped: {:?}",
+                                                    name,
+                                                    cur.0,
+                                                    cur.1,
+                                                    tw,
+                                                    th,
+                                                    err
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     // For compatibility with old versions, we need to send the displays to the peer.
                     // But the displays may be updated later, before creating the video capturer.
                     #[cfg(target_os = "macos")]

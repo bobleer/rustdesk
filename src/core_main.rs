@@ -777,43 +777,68 @@ fn import_config(path: &str) {
 }
 
 #[cfg(feature = "flutter")]
+fn ensure_config_option(key: &str, value: &str) {
+    if config::Config::get_option(key) != value {
+        config::Config::set_option(key.to_string(), value.to_string());
+    }
+}
+
+#[cfg(feature = "flutter")]
 fn init_openbitfun_flutter_session() {
-    let app_name = format!(
-        "openbitfun-rd-client-{}-{}",
-        std::process::id(),
-        uuid::Uuid::new_v4().simple()
-    );
+    // Use a stable persistent app namespace isolated from standalone RustDesk installs so
+    // `_hwcodec.toml` (avoiding ~2s cold GPU probing every open) and per-device display/codec
+    // preferences survive across sessions.
+    let app_name = std::env::var("OPENBITFUN_RUSTDESK_APP_NAME")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "openbitfun-rd".to_string());
     if let Ok(mut name) = config::APP_NAME.write() {
         *name = app_name;
     }
     let config_dir = config::Config::path("");
     let _ = std::fs::create_dir_all(&config_dir);
-    config::Config::set_option("direct-server".to_string(), "N".to_string());
-    config::Config::set_option(
-        "custom-rendezvous-server".to_string(),
-        "127.0.0.1".to_string(),
-    );
-    config::Config::set_option("enable-lan-discovery".to_string(), "N".to_string());
-    config::Config::set_option("enable-abr".to_string(), "Y".to_string());
-    config::Config::set_option("enable-hwcodec".to_string(), "Y".to_string());
-    #[cfg(feature = "hwcodec")]
+    ensure_config_option("direct-server", "N");
+    ensure_config_option("custom-rendezvous-server", "127.0.0.1");
+    ensure_config_option("enable-lan-discovery", "N");
+    ensure_config_option("enable-abr", "Y");
+    ensure_config_option("enable-hwcodec", "Y");
+    ensure_config_option("allow-hide-cm", "Y");
+    if config::Config::get_option("show-remote-cursor").is_empty() {
+        config::Config::set_option("show-remote-cursor".to_string(), "Y".to_string());
+    }
+    #[cfg(target_os = "macos")]
     {
-        // Populate in-memory hardware decoder inventory (VideoToolbox / NVDEC / QSV /
-        // D3D11VA / VAAPI) and GPU signature once at startup. Without this, isolated
-        // single-session configs always have an empty `_hwcodec` cache, forcing CPU
-        // software decoding and repeating synchronous `get_gpu_signature()` calls.
-        let raw = scrap::hwcodec::check_available_hwcodec_decoders();
-        if !raw.is_empty() {
-            scrap::hwcodec::HwCodecConfig::set(raw);
+        // Enable native CVPixelBuffer Metal texture rendering on macOS by default so
+        // high-resolution frames avoid per-frame CPU RGBA copies into Skia. Respect an
+        // explicit user override ("N") if set in persistent config.
+        if config::LocalConfig::get_option(keys::OPTION_TEXTURE_RENDER).is_empty() {
+            config::LocalConfig::set_option(
+                keys::OPTION_TEXTURE_RENDER.to_string(),
+                "Y".to_string(),
+            );
         }
     }
-    config::Config::set_option("show-remote-cursor".to_string(), "Y".to_string());
-    config::Config::set_option("allow-hide-cm".to_string(), "Y".to_string());
-    // Default remote desktop scaling to "Scale adaptive" (fit to window).
-    config::UserDefaultConfig::load().set(
-        config::keys::OPTION_VIEW_STYLE.to_string(),
-        "adaptive".to_string(),
-    );
+    #[cfg(feature = "hwcodec")]
+    {
+        // Reuse the cached `_hwcodec.toml` inventory when the GPU signature matches; only
+        // run the synchronous decoder probe on first launch or after GPU/driver changes.
+        if scrap::hwcodec::HwCodecConfig::try_load_cached().is_none() {
+            let raw = scrap::hwcodec::check_available_hwcodec_decoders();
+            if !raw.is_empty() {
+                scrap::hwcodec::HwCodecConfig::set(raw);
+            }
+        }
+    }
+    // Default new peer sessions to "Scale adaptive" (fit to window) without overwriting an
+    // explicit user default once persisted.
+    let mut user_defaults = config::UserDefaultConfig::load();
+    if user_defaults.get(config::keys::OPTION_VIEW_STYLE).is_empty() {
+        user_defaults.set(
+            config::keys::OPTION_VIEW_STYLE.to_string(),
+            "adaptive".to_string(),
+        );
+    }
     if let Ok(mut defaults) = config::DEFAULT_DISPLAY_SETTINGS.write() {
         defaults.insert(
             config::keys::OPTION_VIEW_STYLE.to_string(),
@@ -828,7 +853,9 @@ fn init_openbitfun_flutter_session() {
             _ => None,
         };
         if let Some(t) = normalized {
-            config::LocalConfig::set_option("theme".to_string(), t.to_string());
+            if config::LocalConfig::get_option("theme") != t {
+                config::LocalConfig::set_option("theme".to_string(), t.to_string());
+            }
         }
     }
     if let Ok(lang) = std::env::var("OPENBITFUN_RUSTDESK_LANG") {
@@ -852,7 +879,9 @@ fn init_openbitfun_flutter_session() {
             None
         };
         if let Some(l) = mapped {
-            config::LocalConfig::set_option("lang".to_string(), l.to_string());
+            if config::LocalConfig::get_option("lang") != l {
+                config::LocalConfig::set_option("lang".to_string(), l.to_string());
+            }
         }
     }
     #[cfg(windows)]
@@ -867,7 +896,6 @@ fn init_openbitfun_flutter_session() {
                 loop {
                     match stdin.read(&mut buf) {
                         Ok(0) | Err(_) => {
-                            let _ = std::fs::remove_dir_all(&config_dir);
                             std::process::exit(0);
                         }
                         Ok(_) => {}

@@ -227,9 +227,12 @@ pub enum Event {
     Ready {
         /// Loopback HTTP+WS viewer port (or raw RustDesk port if `host_viewer == false`).
         port: u16,
-        /// Direct RustDesk protocol TCP port on loopback (for Desktop `--viewer` tunneling).
+        /// Direct RustDesk protocol TCP port on loopback (for legacy/WebView bridge).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rustdesk_port: Option<u16>,
+        /// Direct RustDesk protocol KCP-over-UDP port on loopback (for Link UDP desktop tunneling).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rustdesk_udp_port: Option<u16>,
         protocol: u8,
         input: bool,
         hevc: bool,
