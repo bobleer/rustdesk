@@ -3,7 +3,7 @@
 
 const LONG_PRESS_MS = 500;
 const TAP_SLOP_PX = 10;
-const TAP_MAX_MS = 260;
+const TAP_MAX_MS = 450;
 const DOUBLE_TAP_MS = 320;
 const DOUBLE_TAP_SLOP_PX = 40;
 const TRACKPAD_GAIN = 1.25;
@@ -33,6 +33,7 @@ export function attachInput({
   let tablet = false;
   let videoW = 1920;
   let videoH = 1080;
+  let canvasLaidOut = false;
   let wheelAccX = 0;
   let wheelAccY = 0;
   let wheelLastMs = 0;
@@ -60,7 +61,23 @@ export function attachInput({
   let scrollLastY = 0;
   let scrollLastX = 0;
 
+  function layoutCanvas() {
+    if (!canvas || !screens) return;
+    const cw = screens.clientWidth;
+    const ch = screens.clientHeight;
+    if (!cw || !ch || !videoW || !videoH) return;
+    const scale = Math.min(cw / videoW, ch / videoH);
+    const w = videoW * scale;
+    const h = videoH * scale;
+    canvas.style.left = `${(cw - w) / 2}px`;
+    canvas.style.top = `${(ch - h) / 2}px`;
+    canvas.style.width = `${w}px`;
+    canvas.style.height = `${h}px`;
+    canvasLaidOut = true;
+  }
+
   const resizeObserver = new ResizeObserver(() => {
+    layoutCanvas();
     refreshCursor();
     onResize();
   });
@@ -253,7 +270,7 @@ export function attachInput({
       prepareSink();
       keySink.focus({ preventScroll: true });
     }
-    try { canvas?.setPointerCapture(e.pointerId); } catch {}
+    try { screens.setPointerCapture(e.pointerId); } catch {}
     moveAbs(p.x, p.y);
     mouseDown(e.button);
   });
@@ -331,7 +348,7 @@ export function attachInput({
   }
 
   function handleTouchDown(e) {
-    try { canvas?.setPointerCapture(e.pointerId); } catch {}
+    try { screens.setPointerCapture(e.pointerId); } catch {}
     const now = performance.now();
     touches.set(e.pointerId, {
       id: e.pointerId,
@@ -617,9 +634,13 @@ export function attachInput({
     },
     setVideoSize(w, h) {
       if (w > 0 && h > 0) {
+        const changed = !canvasLaidOut || videoW !== w || videoH !== h;
         videoW = w;
         videoH = h;
-        refreshCursor();
+        if (changed) {
+          layoutCanvas();
+          refreshCursor();
+        }
       }
     },
     setTrackpad(on) {
@@ -639,6 +660,8 @@ export function attachInput({
     normToClient,
     setCanvas(nextCanvas) {
       canvas = nextCanvas;
+      canvasLaidOut = false;
+      layoutCanvas();
       refreshCursor();
     },
     isHeld(code) {

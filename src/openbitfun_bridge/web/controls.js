@@ -11,6 +11,7 @@ export function attachControls({
   hasPasteBarrier = () => false,
   cancelPaste,
   onDesktopPointer = () => {},
+  onViewportChange = () => {},
 }) {
   const screens = document.getElementById('screens');
   const keySink = document.getElementById('key-sink');
@@ -93,6 +94,7 @@ export function attachControls({
         zoomed = next;
         syncLauncher();
       }
+      onViewportChange();
     },
     onResize: () => {
       resize();
@@ -340,6 +342,9 @@ export function attachControls({
     normToClient(nx, ny) {
       return input.normToClient(nx, ny);
     },
+    isTrackpad() {
+      return trackpad;
+    },
     setLive(on) {
       live = Boolean(on);
       input.setLive(live);
@@ -370,6 +375,7 @@ export function attachControls({
           input.setTrackpad(trackpad);
           input.setTablet(msg.mode === 'tablet');
           syncChrome();
+          onViewportChange();
           break;
         case 'keyboard':
           setKeysOpen(typeof msg.visible === 'boolean' ? msg.visible : keyboard.classList.contains('hidden'));

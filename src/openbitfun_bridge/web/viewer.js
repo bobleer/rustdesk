@@ -178,8 +178,9 @@ function renderRemoteCursorOverlay() {
   if (!remoteCursorEl) return;
   const viewOnly = Boolean(current?.hello?.viewOnly);
   const desktopActive = !viewOnly && lastDesktopPointerMs > 0 && performance.now() - lastDesktopPointerMs < 400;
+  const trackpadActive = !viewOnly && controls.isTrackpad();
   const entry = activeCursorEntry();
-  if (!current?.live || cursorEmbedded || desktopActive || !remoteCursorPos || !entry) {
+  if (!current?.live || cursorEmbedded || desktopActive || trackpadActive || !remoteCursorPos || !entry) {
     remoteCursorEl.classList.add('hidden');
     return;
   }
@@ -188,12 +189,17 @@ function renderRemoteCursorOverlay() {
     remoteCursorEl.classList.add('hidden');
     return;
   }
-  if (remoteCursorEl.src !== entry.dataUrl) {
+  const maxDim = navigator.maxTouchPoints > 0 ? 32 : 64;
+  const maxSide = Math.max(entry.width, entry.height);
+  const scale = maxSide > maxDim ? maxDim / maxSide : 1;
+  const drawW = Math.max(1, Math.round(entry.width * scale));
+  const drawH = Math.max(1, Math.round(entry.height * scale));
+  if (remoteCursorEl.src !== entry.dataUrl || remoteCursorEl.width !== drawW || remoteCursorEl.height !== drawH) {
     remoteCursorEl.src = entry.dataUrl;
-    remoteCursorEl.width = entry.width;
-    remoteCursorEl.height = entry.height;
+    remoteCursorEl.width = drawW;
+    remoteCursorEl.height = drawH;
   }
-  remoteCursorEl.style.transform = `translate(${Math.round(pt.x - entry.hotx)}px, ${Math.round(pt.y - entry.hoty)}px)`;
+  remoteCursorEl.style.transform = `translate(${Math.round(pt.x - entry.hotx * scale)}px, ${Math.round(pt.y - entry.hoty * scale)}px)`;
   remoteCursorEl.classList.remove('hidden');
 }
 
@@ -252,8 +258,8 @@ function sendJson(msg) {
 function pixels() {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   return {
-    width: Math.max(320, Math.round((surface.clientWidth || window.innerWidth) * dpr)),
-    height: Math.max(240, Math.round((surface.clientHeight || window.innerHeight) * dpr)),
+    width: Math.max(320, Math.round((window.innerWidth || surface.clientWidth) * dpr)),
+    height: Math.max(240, Math.round((window.innerHeight || surface.clientHeight) * dpr)),
   };
 }
 
@@ -275,6 +281,9 @@ const controls = attachControls({
   onDesktopPointer: () => {
     lastDesktopPointerMs = performance.now();
     if (remoteCursorEl) remoteCursorEl.classList.add('hidden');
+  },
+  onViewportChange: () => {
+    renderRemoteCursorOverlay();
   },
 });
 

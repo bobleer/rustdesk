@@ -637,3 +637,51 @@ fn cursor_png_encoding_scales_oversized_hidpi_cursors_and_preserves_hotspot() {
     assert_eq!((scaled.width, scaled.height), (64, 64));
     assert_eq!((scaled.hotx, scaled.hoty), (10, 20));
 }
+
+#[test]
+fn mouse_and_cursor_coordinates_match_rustdesk_protocol_across_scales() {
+    // 1. macOS 2x Retina (3024x1964 physical, 1512x982 logical, scale=2.0):
+    // RustDesk's macOS server (`connection::Retina`) divides wire coords by `scale` on mouse input
+    // and multiplies logical coords by `scale` on cursor output. Client must NOT divide by scale!
+    let (ox, oy, w, h, scale) = (0, 0, 3024, 1964, 2.0);
+    let (mx, my) = viewer_bridge::norm_to_wire_mouse(0.5, 0.5, ox, oy, w, h, scale, "macos");
+    assert_eq!((mx, my), (1512, 982));
+    // Simulate macOS server Retina::on_mouse_event -> logical CoreGraphics center (756, 491)
+    assert_eq!((ox + ((mx - ox) as f64 / scale) as i32, oy + ((my - oy) as f64 / scale) as i32), (756, 491));
+    // Bottom-right corner must remain strictly < ox + w and < oy + h so Retina converts it!
+    let (rx, ry) = viewer_bridge::norm_to_wire_mouse(1.0, 1.0, ox, oy, w, h, scale, "macos");
+    assert_eq!((rx, ry), (3023, 1963));
+    assert!(rx < ox + w && ry < oy + h);
+    // Round-trip cursor position back from server Retina::on_cursor_pos
+    let (nx, ny) = viewer_bridge::wire_cursor_to_norm(mx, my, ox, oy, w, h, scale, "macos");
+    assert!((nx - 0.5).abs() < 1e-3 && (ny - 0.5).abs() < 1e-3);
+
+    // 2. macOS 2x Retina secondary monitor at non-zero origin (1512, 0)
+    let (mx2, my2) = viewer_bridge::norm_to_wire_mouse(0.5, 0.25, 1512, 0, 3840, 2160, 2.0, "macos");
+    assert_eq!((mx2, my2), (1512 + 1920, 540));
+    let (nx2, ny2) = viewer_bridge::wire_cursor_to_norm(mx2, my2, 1512, 0, 3840, 2160, 2.0, "macos");
+    assert!((nx2 - 0.5).abs() < 1e-3 && (ny2 - 0.25).abs() < 1e-3);
+
+    // 3. Windows physical pixels (single & multi-monitor negative origin)
+    assert_eq!(
+        viewer_bridge::norm_to_wire_mouse(0.5, 0.5, 0, 0, 2560, 1440, 1.0, "windows"),
+        (1280, 720)
+    );
+    assert_eq!(
+        viewer_bridge::norm_to_wire_mouse(1.0, 1.0, 0, 0, 2560, 1440, 1.0, "windows"),
+        (2560, 1440)
+    );
+    assert_eq!(
+        viewer_bridge::norm_to_wire_mouse(0.5, 0.5, -1920, 0, 1920, 1080, 1.0, "windows"),
+        (-960, 540)
+    );
+    let (wnx, wny) = viewer_bridge::wire_cursor_to_norm(-960, 540, -1920, 0, 1920, 1080, 1.0, "windows");
+    assert!((wnx - 0.5).abs() < 1e-6 && (wny - 0.5).abs() < 1e-6);
+
+    // 4. Linux Wayland multi-display HiDPI (scale=2.0): server has no Retina converter,
+    // so client divides by scale to match official RustDesk Flutter `displaysRect()`.
+    let (lx, ly) = viewer_bridge::norm_to_wire_mouse(0.5, 0.5, 1920, 0, 3840, 2160, 2.0, "linux");
+    assert_eq!((lx, ly), (1920 + 960, 540));
+    let (lnx, lny) = viewer_bridge::wire_cursor_to_norm(lx, ly, 1920, 0, 3840, 2160, 2.0, "linux");
+    assert!((lnx - 0.5).abs() < 1e-3 && (lny - 0.5).abs() < 1e-3);
+}

@@ -175,17 +175,6 @@ impl BridgeState {
         })
     }
 
-    /// Logical input coordinate space `(ox, oy, logical_w, logical_h)` for the active display.
-    /// On macOS Retina (and multi-display Wayland), `DisplayInfo.width/height` are physical pixels
-    /// while `x/y` and OS pointer coordinates (`CGEvent` / `enigo`) are in logical points (`dim / scale`).
-    fn logical_bounds(&self) -> (i32, i32, f64, f64) {
-        let (ox, oy, w, h, scale) = *self.display_bounds.read().unwrap();
-        let eff_scale = if scale > 1.0 { scale } else { 1.0 };
-        let logical_w = ((w.max(2) as f64) / eff_scale).round().max(1.0);
-        let logical_h = ((h.max(2) as f64) / eff_scale).round().max(1.0);
-        (ox, oy, logical_w, logical_h)
-    }
-
     fn alloc_job_id(&self) -> i32 {
         self.next_job_id.fetch_add(1, Ordering::Relaxed) as i32
     }
@@ -291,9 +280,14 @@ impl InvokeUiSession for BridgeUi {
         if self.is_file {
             return;
         }
-        let (ox, oy, logical_w, logical_h) = self.state.logical_bounds();
-        let nx = ((cp.x - ox) as f64 / logical_w).clamp(0.0, 1.0);
-        let ny = ((cp.y - oy) as f64 / logical_h).clamp(0.0, 1.0);
+        let (ox, oy, w, h, scale) = *self.state.display_bounds.read().unwrap();
+        let platform = self
+            .state
+            .peer_platform
+            .read()
+            .map(|p| p.clone())
+            .unwrap_or_default();
+        let (nx, ny) = wire_cursor_to_norm(cp.x, cp.y, ox, oy, w, h, scale, &platform);
         if let Ok(mut pos) = self.state.cursor_pos.write() {
             *pos = Some((nx, ny));
         }
@@ -316,12 +310,21 @@ impl InvokeUiSession for BridgeUi {
     fn switch_display(&self, display: &SwitchDisplay) {
         let idx = display.display.max(0) as u32;
         self.state.active_display.store(idx, Ordering::Relaxed);
-        let displays = self
-            .state
-            .displays
-            .read()
-            .map(|d| d.clone())
-            .unwrap_or_default();
+        self.state
+            .cursor_embedded
+            .store(display.cursor_embedded, Ordering::Relaxed);
+        let displays = {
+            let mut guard = self.state.displays.write().unwrap();
+            if display.width > 0 && display.height > 0 {
+                if let Some(entry) = guard.get_mut(idx as usize) {
+                    entry.x = display.x;
+                    entry.y = display.y;
+                    entry.width = display.width as u32;
+                    entry.height = display.height as u32;
+                }
+            }
+            guard.clone()
+        };
         if display.width > 0 && display.height > 0 {
             let next_scale = displays
                 .get(idx as usize)
@@ -329,6 +332,16 @@ impl InvokeUiSession for BridgeUi {
                 .unwrap_or(1.0);
             if let Ok(mut b) = self.state.display_bounds.write() {
                 *b = (display.x, display.y, display.width, display.height, next_scale);
+            }
+        } else if let Some(d) = displays.get(idx as usize) {
+            if let Ok(mut b) = self.state.display_bounds.write() {
+                *b = (
+                    d.x,
+                    d.y,
+                    (d.width as i32).max(2),
+                    (d.height as i32).max(2),
+                    (d.scale as f64).max(1.0),
+                );
             }
         }
         let cursor_embedded = self.state.cursor_embedded.load(Ordering::Relaxed);
@@ -388,7 +401,14 @@ impl InvokeUiSession for BridgeUi {
     }
 
     fn set_displays(&self, rd_displays: &Vec<RdDisplayInfo>) {
-        let active = self.state.active_display.load(Ordering::Relaxed);
+        let mut active = self.state.active_display.load(Ordering::Relaxed);
+        if !rd_displays.is_empty() && (active as usize) >= rd_displays.len() {
+            active = 0;
+            self.state.active_display.store(0, Ordering::Relaxed);
+        }
+        if let Some(d) = rd_displays.get(active as usize) {
+            self.set_display(d.x, d.y, d.width, d.height, d.cursor_embedded, d.scale);
+        }
         let displays: Vec<DisplayInfo> = rd_displays
             .iter()
             .enumerate()
@@ -405,10 +425,12 @@ impl InvokeUiSession for BridgeUi {
         if let Ok(mut list) = self.state.displays.write() {
             *list = displays.clone();
         }
+        let cursor_embedded = self.state.cursor_embedded.load(Ordering::Relaxed);
         self.state.send_json(json!({
             "type": "layout",
             "active": active,
             "displays": displays,
+            "cursorEmbedded": cursor_embedded,
         }));
         emit_event(&Event::Layout { active, displays });
     }
@@ -650,9 +672,27 @@ impl InvokeUiSession for BridgeUi {
     fn next_rgba(&self, _display: usize) {}
     fn set_multiple_windows_session(&self, _sessions: Vec<WindowsSession>) {}
     fn set_current_display(&self, disp_idx: i32) {
-        self.state
-            .active_display
-            .store(disp_idx.max(0) as u32, Ordering::Relaxed);
+        let idx = disp_idx.max(0) as u32;
+        self.state.active_display.store(idx, Ordering::Relaxed);
+        if let Some(d) = self
+            .state
+            .displays
+            .read()
+            .ok()
+            .and_then(|list| list.get(idx as usize).cloned())
+        {
+            if d.width > 0 && d.height > 0 {
+                if let Ok(mut b) = self.state.display_bounds.write() {
+                    *b = (
+                        d.x,
+                        d.y,
+                        (d.width as i32).max(2),
+                        (d.height as i32).max(2),
+                        (d.scale as f64).max(1.0),
+                    );
+                }
+            }
+        }
     }
     fn update_record_status(&self, _start: bool) {}
     fn printer_request(&self, _id: i32, _path: String) {}
@@ -1823,6 +1863,81 @@ pub(crate) fn encode_cursor_png(cd: &CursorData) -> Option<CachedCursor> {
     })
 }
 
+pub(crate) fn compute_input_bounds(
+    ox: i32,
+    oy: i32,
+    w: i32,
+    h: i32,
+    scale: f64,
+    peer_platform: &str,
+) -> (i32, i32, f64, f64) {
+    let eff_scale = if peer_platform == "linux" && scale > 1.0 {
+        scale
+    } else {
+        1.0
+    };
+    let wire_w = ((w.max(2) as f64) / eff_scale).floor().max(1.0);
+    let wire_h = ((h.max(2) as f64) / eff_scale).floor().max(1.0);
+    (ox, oy, wire_w, wire_h)
+}
+
+pub(crate) fn norm_to_wire_mouse(
+    nx: f64,
+    ny: f64,
+    ox: i32,
+    oy: i32,
+    w: i32,
+    h: i32,
+    scale: f64,
+    peer_platform: &str,
+) -> (i32, i32) {
+    let (ox, oy, wire_w, wire_h) = compute_input_bounds(ox, oy, w, h, scale, peer_platform);
+    // Match official RustDesk `input_model.dart`: Windows accepts `[0, width]` for edge snapping;
+    // macOS / Linux use `[0, width - 1]` (and macOS server `Retina::on_mouse_event` requires
+    // `x < d.x + d.width`, `y < d.y + d.height` before dividing by `d.scale`).
+    let peer_is_windows = peer_platform == "windows";
+    let max_x = if peer_is_windows {
+        wire_w
+    } else {
+        (wire_w - 1.0).max(0.0)
+    };
+    let max_y = if peer_is_windows {
+        wire_h
+    } else {
+        (wire_h - 1.0).max(0.0)
+    };
+    let px = ox + (nx.clamp(0.0, 1.0) * max_x).round() as i32;
+    let py = oy + (ny.clamp(0.0, 1.0) * max_y).round() as i32;
+    (px, py)
+}
+
+pub(crate) fn wire_cursor_to_norm(
+    cx: i32,
+    cy: i32,
+    ox: i32,
+    oy: i32,
+    w: i32,
+    h: i32,
+    scale: f64,
+    peer_platform: &str,
+) -> (f64, f64) {
+    let (ox, oy, wire_w, wire_h) = compute_input_bounds(ox, oy, w, h, scale, peer_platform);
+    let peer_is_windows = peer_platform == "windows";
+    let denom_x = if peer_is_windows {
+        wire_w
+    } else {
+        (wire_w - 1.0).max(1.0)
+    };
+    let denom_y = if peer_is_windows {
+        wire_h
+    } else {
+        (wire_h - 1.0).max(1.0)
+    };
+    let nx = ((cx - ox) as f64 / denom_x).clamp(0.0, 1.0);
+    let ny = ((cy - oy) as f64 / denom_y).clamp(0.0, 1.0);
+    (nx, ny)
+}
+
 fn forward_mouse(
     session: &Session<BridgeUi>,
     state: &Arc<BridgeState>,
@@ -1834,22 +1949,13 @@ fn forward_mouse(
     button: u8,
     mods: &ModState,
 ) {
-    let (ox, oy, logical_w, logical_h) = state.logical_bounds();
-    let peer_is_windows = state.peer_platform.read().unwrap().as_str() == "windows";
-    // Match official RustDesk `input_model.dart`: Windows accepts `[0, width]` for edge snapping;
-    // macOS / Linux use `[0, width - 1]` in logical coordinates (`dim / scale`).
-    let max_x = if peer_is_windows {
-        logical_w
-    } else {
-        (logical_w - 1.0).max(0.0)
-    };
-    let max_y = if peer_is_windows {
-        logical_h
-    } else {
-        (logical_h - 1.0).max(0.0)
-    };
-    let px = ox + (x.clamp(0.0, 1.0) * max_x).round() as i32;
-    let py = oy + (y.clamp(0.0, 1.0) * max_y).round() as i32;
+    let (ox, oy, w, h, scale) = *state.display_bounds.read().unwrap();
+    let platform = state
+        .peer_platform
+        .read()
+        .map(|p| p.clone())
+        .unwrap_or_default();
+    let (px, py) = norm_to_wire_mouse(x, y, ox, oy, w, h, scale, &platform);
     let btn_mask = match button {
         0 => MOUSE_BUTTON_LEFT,
         1 => MOUSE_BUTTON_WHEEL,
