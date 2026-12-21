@@ -339,6 +339,23 @@ jobs:
           if [ "${{ matrix.job.platform }}" = "darwin" ]; then
             cp -a flutter/build/macos/Build/Products/Release/RustDesk.app "$STAGE/client/RustDesk.app"
             test -x "$STAGE/client/RustDesk.app/Contents/MacOS/RustDesk"
+
+            # Verify OpenBitFun bundle identity & no `rustdesk://` LaunchServices URL scheme collision,
+            # and strip any Xcode-injected debug entitlements (such as get-task-allow) via clean ad-hoc
+            # Hardened Runtime signing.
+            BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$STAGE/client/RustDesk.app/Contents/Info.plist")"
+            echo "Staged RustDesk.app CFBundleIdentifier=$BUNDLE_ID"
+            test "$BUNDLE_ID" = "com.openbitfun.desktop.remote-desktop-client"
+            if /usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes' "$STAGE/client/RustDesk.app/Contents/Info.plist" >/dev/null 2>&1; then
+              echo "Unexpected CFBundleURLTypes in staged RustDesk.app Info.plist!" >&2
+              exit 1
+            fi
+            codesign --force --options runtime --entitlements flutter/macos/Runner/Release.entitlements --sign - "$STAGE/client/RustDesk.app/Contents/MacOS/RustDesk"
+            codesign --force --options runtime --entitlements flutter/macos/Runner/Release.entitlements --sign - "$STAGE/client/RustDesk.app"
+            if codesign --display --entitlements - --xml "$STAGE/client/RustDesk.app" 2>/dev/null | grep -q 'com.apple.security.get-task-allow'; then
+              echo "Unexpected get-task-allow entitlement in staged RustDesk.app!" >&2
+              exit 1
+            fi
           elif [ "${{ matrix.job.platform }}" = "win32" ]; then
             cp -a "flutter/build/windows/${{ matrix.job.flutter_arch }}/runner/Release/." "$STAGE/client/"
             if [ -f target/release/deps/dylib_virtual_display.dll ]; then
