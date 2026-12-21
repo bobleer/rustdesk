@@ -317,6 +317,7 @@ jobs:
         shell: bash
         run: |
           if [ "${{ matrix.job.platform }}" = "darwin" ] && [ "$(uname -m)" != "${{ matrix.job.flutter_arch }}" ]; then
+            rustup target add "${{ matrix.job.target }}"
             export BINDGEN_EXTRA_CLANG_ARGS="--target=${{ matrix.job.target }} -isysroot $(xcrun --show-sdk-path)"
             cargo build --locked --release \
               --target "${{ matrix.job.target }}" \
