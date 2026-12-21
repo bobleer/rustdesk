@@ -30,6 +30,39 @@ env:
   FLUTTER_ARM_VERSION: "3.44.9"
 
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      jobs: ${{ steps.filter.outputs.jobs }}
+    steps:
+      - id: filter
+        env:
+          ONLY_JOB: ${{ inputs.only_job }}
+          PUBLISH_ONLY: ${{ inputs.publish_from_run_id != '' && inputs.only_job == '' }}
+        run: |
+          if [ "$PUBLISH_ONLY" = "true" ]; then
+            echo 'jobs=[]' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          ALL='[
+            {"platform":"darwin","arch":"arm64","target":"aarch64-apple-darwin","os":"macos-26","vcpkg_triplet":"arm64-osx","host_features":"hwcodec,screencapturekit","client_features":"flutter,hwcodec,unix-file-copy-paste,screencapturekit","flutter_arch":"arm64","ext":"tar.gz"},
+            {"platform":"darwin","arch":"x64","target":"x86_64-apple-darwin","os":"macos-15-intel","vcpkg_triplet":"x64-osx","host_features":"hwcodec,screencapturekit","client_features":"flutter,hwcodec,unix-file-copy-paste,screencapturekit","flutter_arch":"x86_64","ext":"tar.gz"},
+            {"platform":"win32","arch":"x64","target":"x86_64-pc-windows-msvc","os":"windows-2022","vcpkg_triplet":"x64-windows-static","host_features":"hwcodec","client_features":"flutter,hwcodec","flutter_arch":"x64","ext":"zip"},
+            {"platform":"win32","arch":"arm64","target":"aarch64-pc-windows-msvc","os":"windows-11-arm","vcpkg_triplet":"arm64-windows-static","host_features":"hwcodec","client_features":"flutter,hwcodec","flutter_arch":"arm64","ext":"zip"},
+            {"platform":"linux","arch":"x64","target":"x86_64-unknown-linux-gnu","os":"ubuntu-22.04","vcpkg_triplet":"x64-linux","host_features":"hwcodec","client_features":"flutter,hwcodec,unix-file-copy-paste","flutter_arch":"x64","ext":"tar.gz"},
+            {"platform":"linux","arch":"arm64","target":"aarch64-unknown-linux-gnu","os":"ubuntu-22.04-arm","vcpkg_triplet":"arm64-linux","host_features":"hwcodec","client_features":"flutter,hwcodec,unix-file-copy-paste","flutter_arch":"arm64","ext":"tar.gz"}
+          ]'
+          if [ -n "$ONLY_JOB" ]; then
+            FILTERED="$(jq -c --arg only "$ONLY_JOB" '[.[] | select((.platform + "-" + .arch) == $only)]' <<< "$ALL")"
+            if [ "$FILTERED" = "[]" ]; then
+              echo "Unknown only_job: $ONLY_JOB" >&2
+              exit 1
+            fi
+          else
+            FILTERED="$(jq -c '.' <<< "$ALL")"
+          fi
+          echo "jobs=$FILTERED" >> "$GITHUB_OUTPUT"
+
   generate-bridge:
     if: ${{ inputs.publish_from_run_id == '' || inputs.only_job != '' }}
     uses: ./.github/workflows/bridge.yml
@@ -38,20 +71,14 @@ jobs:
 
   build:
     name: ${{ matrix.job.platform }}-${{ matrix.job.arch }}
-    if: ${{ (inputs.publish_from_run_id == '' && inputs.only_job == '') || inputs.only_job == format('{0}-{1}', matrix.job.platform, matrix.job.arch) }}
-    needs: [generate-bridge]
+    if: ${{ inputs.publish_from_run_id == '' || inputs.only_job != '' }}
+    needs: [plan, generate-bridge]
     runs-on: ${{ matrix.job.os }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        job:
-          - { platform: darwin, arch: arm64, target: aarch64-apple-darwin, os: macos-26, vcpkg_triplet: arm64-osx, host_features: "hwcodec,screencapturekit", client_features: "flutter,hwcodec,unix-file-copy-paste,screencapturekit", flutter_arch: arm64, ext: "tar.gz" }
-          - { platform: darwin, arch: x64, target: x86_64-apple-darwin, os: macos-15-intel, vcpkg_triplet: x64-osx, host_features: "hwcodec,screencapturekit", client_features: "flutter,hwcodec,unix-file-copy-paste,screencapturekit", flutter_arch: x86_64, ext: "tar.gz" }
-          - { platform: win32, arch: x64, target: x86_64-pc-windows-msvc, os: windows-2022, vcpkg_triplet: x64-windows-static, host_features: "hwcodec", client_features: "flutter,hwcodec", flutter_arch: x64, ext: "zip" }
-          - { platform: win32, arch: arm64, target: aarch64-pc-windows-msvc, os: windows-11-arm, vcpkg_triplet: arm64-windows-static, host_features: "hwcodec", client_features: "flutter,hwcodec", flutter_arch: arm64, ext: "zip" }
-          - { platform: linux, arch: x64, target: x86_64-unknown-linux-gnu, os: ubuntu-22.04, vcpkg_triplet: x64-linux, host_features: "hwcodec", client_features: "flutter,hwcodec,unix-file-copy-paste", flutter_arch: x64, ext: "tar.gz" }
-          - { platform: linux, arch: arm64, target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm, vcpkg_triplet: arm64-linux, host_features: "hwcodec", client_features: "flutter,hwcodec,unix-file-copy-paste", flutter_arch: arm64, ext: "tar.gz" }
+        job: ${{ fromJSON(needs.plan.outputs.jobs) }}
 
     steps:
       - name: Free Disk Space (Linux)
