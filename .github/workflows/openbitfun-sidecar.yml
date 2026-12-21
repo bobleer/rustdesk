@@ -15,6 +15,10 @@ on:
         description: "Optional single platform-arch to build (e.g. darwin-arm64); combine with publish_from_run_id to merge remaining platforms"
         required: false
         default: ""
+      darwin_arm64_os:
+        description: "Optional runner override for darwin-arm64 (default macos-26; use macos-15-intel to cross-compile when arm64 pool is congested)"
+        required: false
+        default: ""
   push:
     tags:
       - "v*-obf.*"
@@ -39,19 +43,20 @@ jobs:
         env:
           ONLY_JOB: ${{ inputs.only_job }}
           PUBLISH_ONLY: ${{ inputs.publish_from_run_id != '' && inputs.only_job == '' }}
+          DARWIN_ARM64_OS: ${{ inputs.darwin_arm64_os != '' && inputs.darwin_arm64_os || 'macos-26' }}
         run: |
           if [ "$PUBLISH_ONLY" = "true" ]; then
             echo 'jobs=[]' >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          ALL='[
-            {"platform":"darwin","arch":"arm64","target":"aarch64-apple-darwin","os":"macos-26","vcpkg_triplet":"arm64-osx","host_features":"hwcodec,screencapturekit","client_features":"flutter,hwcodec,unix-file-copy-paste,screencapturekit","flutter_arch":"arm64","ext":"tar.gz"},
-            {"platform":"darwin","arch":"x64","target":"x86_64-apple-darwin","os":"macos-15-intel","vcpkg_triplet":"x64-osx","host_features":"hwcodec,screencapturekit","client_features":"flutter,hwcodec,unix-file-copy-paste,screencapturekit","flutter_arch":"x86_64","ext":"tar.gz"},
-            {"platform":"win32","arch":"x64","target":"x86_64-pc-windows-msvc","os":"windows-2022","vcpkg_triplet":"x64-windows-static","host_features":"hwcodec","client_features":"flutter,hwcodec","flutter_arch":"x64","ext":"zip"},
-            {"platform":"win32","arch":"arm64","target":"aarch64-pc-windows-msvc","os":"windows-11-arm","vcpkg_triplet":"arm64-windows-static","host_features":"hwcodec","client_features":"flutter,hwcodec","flutter_arch":"arm64","ext":"zip"},
-            {"platform":"linux","arch":"x64","target":"x86_64-unknown-linux-gnu","os":"ubuntu-22.04","vcpkg_triplet":"x64-linux","host_features":"hwcodec","client_features":"flutter,hwcodec,unix-file-copy-paste","flutter_arch":"x64","ext":"tar.gz"},
-            {"platform":"linux","arch":"arm64","target":"aarch64-unknown-linux-gnu","os":"ubuntu-22.04-arm","vcpkg_triplet":"arm64-linux","host_features":"hwcodec","client_features":"flutter,hwcodec,unix-file-copy-paste","flutter_arch":"arm64","ext":"tar.gz"}
-          ]'
+          ALL="[
+            {\"platform\":\"darwin\",\"arch\":\"arm64\",\"target\":\"aarch64-apple-darwin\",\"os\":\"${DARWIN_ARM64_OS}\",\"vcpkg_triplet\":\"arm64-osx\",\"host_features\":\"hwcodec,screencapturekit\",\"client_features\":\"flutter,hwcodec,unix-file-copy-paste,screencapturekit\",\"flutter_arch\":\"arm64\",\"ext\":\"tar.gz\"},
+            {\"platform\":\"darwin\",\"arch\":\"x64\",\"target\":\"x86_64-apple-darwin\",\"os\":\"macos-15-intel\",\"vcpkg_triplet\":\"x64-osx\",\"host_features\":\"hwcodec,screencapturekit\",\"client_features\":\"flutter,hwcodec,unix-file-copy-paste,screencapturekit\",\"flutter_arch\":\"x86_64\",\"ext\":\"tar.gz\"},
+            {\"platform\":\"win32\",\"arch\":\"x64\",\"target\":\"x86_64-pc-windows-msvc\",\"os\":\"windows-2022\",\"vcpkg_triplet\":\"x64-windows-static\",\"host_features\":\"hwcodec\",\"client_features\":\"flutter,hwcodec\",\"flutter_arch\":\"x64\",\"ext\":\"zip\"},
+            {\"platform\":\"win32\",\"arch\":\"arm64\",\"target\":\"aarch64-pc-windows-msvc\",\"os\":\"windows-11-arm\",\"vcpkg_triplet\":\"arm64-windows-static\",\"host_features\":\"hwcodec\",\"client_features\":\"flutter,hwcodec\",\"flutter_arch\":\"arm64\",\"ext\":\"zip\"},
+            {\"platform\":\"linux\",\"arch\":\"x64\",\"target\":\"x86_64-unknown-linux-gnu\",\"os\":\"ubuntu-22.04\",\"vcpkg_triplet\":\"x64-linux\",\"host_features\":\"hwcodec\",\"client_features\":\"flutter,hwcodec,unix-file-copy-paste\",\"flutter_arch\":\"x64\",\"ext\":\"tar.gz\"},
+            {\"platform\":\"linux\",\"arch\":\"arm64\",\"target\":\"aarch64-unknown-linux-gnu\",\"os\":\"ubuntu-22.04-arm\",\"vcpkg_triplet\":\"arm64-linux\",\"host_features\":\"hwcodec\",\"client_features\":\"flutter,hwcodec,unix-file-copy-paste\",\"flutter_arch\":\"arm64\",\"ext\":\"tar.gz\"}
+          ]"
           if [ -n "$ONLY_JOB" ]; then
             FILTERED="$(jq -c --arg only "$ONLY_JOB" '[.[] | select((.platform + "-" + .arch) == $only)]' <<< "$ALL")"
             if [ "$FILTERED" = "[]" ]; then
@@ -283,7 +288,7 @@ jobs:
         shell: bash
         env:
           VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources || 'clear' }}
-          VCPKG_DEFAULT_HOST_TRIPLET: ${{ matrix.job.vcpkg_triplet }}
+          VCPKG_DEFAULT_HOST_TRIPLET: ${{ runner.os == 'macOS' && runner.arch == 'X64' && 'x64-osx' || matrix.job.vcpkg_triplet }}
         run: |
           if ! "$VCPKG_ROOT/vcpkg" install \
             --triplet "${{ matrix.job.vcpkg_triplet }}" \
@@ -311,26 +316,59 @@ jobs:
       - name: Build openbitfun-rustdesk host binary
         shell: bash
         run: |
-          cargo build --locked --release \
-            --bin openbitfun-rustdesk \
-            --features "${{ matrix.job.host_features }}"
+          if [ "${{ matrix.job.platform }}" = "darwin" ] && [ "$(uname -m)" != "${{ matrix.job.flutter_arch }}" ]; then
+            export BINDGEN_EXTRA_CLANG_ARGS="--target=${{ matrix.job.target }} -isysroot $(xcrun --show-sdk-path)"
+            cargo build --locked --release \
+              --target "${{ matrix.job.target }}" \
+              --bin openbitfun-rustdesk \
+              --features "${{ matrix.job.host_features }}"
+            mkdir -p target/release
+            cp "target/${{ matrix.job.target }}/release/openbitfun-rustdesk" target/release/openbitfun-rustdesk
+          else
+            cargo build --locked --release \
+              --bin openbitfun-rustdesk \
+              --features "${{ matrix.job.host_features }}"
+          fi
 
       - name: Build native RustDesk Flutter library and desktop client
         shell: bash
         run: |
-          cargo build --locked --release --lib \
-            --features "${{ matrix.job.client_features }}"
-          if [ "${{ matrix.job.platform }}" = "darwin" ]; then
+          if [ "${{ matrix.job.platform }}" = "darwin" ] && [ "$(uname -m)" != "${{ matrix.job.flutter_arch }}" ]; then
+            export BINDGEN_EXTRA_CLANG_ARGS="--target=${{ matrix.job.target }} -isysroot $(xcrun --show-sdk-path)"
+            cargo build --locked --release --lib \
+              --target "${{ matrix.job.target }}" \
+              --features "${{ matrix.job.client_features }}"
+            mkdir -p target/release
+            cp "target/${{ matrix.job.target }}/release/liblibrustdesk.dylib" target/release/liblibrustdesk.dylib
+            cp target/release/liblibrustdesk.dylib target/release/librustdesk.dylib
+            python3 - <<'PY'
+          p = 'flutter/macos/Runner.xcodeproj/project.pbxproj'
+          s = open(p).read()
+          s = s.replace('ARCHS = "$(ARCHS_STANDARD)";', 'ARCHS = arm64;')
+          s = s.replace('ONLY_ACTIVE_ARCH = YES;', 'ONLY_ACTIVE_ARCH = NO;')
+          open(p, 'w').write(s)
+          PY
+            pushd flutter
+            FLUTTER_XCODE_ARCHS="${{ matrix.job.flutter_arch }}" FLUTTER_XCODE_ONLY_ACTIVE_ARCH=NO \
+              flutter build macos --release
+            popd
+          elif [ "${{ matrix.job.platform }}" = "darwin" ]; then
+            cargo build --locked --release --lib \
+              --features "${{ matrix.job.client_features }}"
             cp target/release/liblibrustdesk.dylib target/release/librustdesk.dylib
             pushd flutter
             FLUTTER_XCODE_ARCHS="${{ matrix.job.flutter_arch }}" FLUTTER_XCODE_ONLY_ACTIVE_ARCH=YES \
               flutter build macos --release
             popd
           elif [ "${{ matrix.job.platform }}" = "win32" ]; then
+            cargo build --locked --release --lib \
+              --features "${{ matrix.job.client_features }}"
             pushd flutter
             flutter build windows --release
             popd
           else
+            cargo build --locked --release --lib \
+              --features "${{ matrix.job.client_features }}"
             sed -i "s/ffi.NativeFunction<ffi.Bool Function(DartPort/ffi.NativeFunction<ffi.Uint8 Function(DartPort/g" \
               flutter/lib/generated_bridge.dart
             pushd flutter
@@ -348,10 +386,19 @@ jobs:
           SUFFIX=""
           if [ "${{ matrix.job.platform }}" = "win32" ]; then SUFFIX=".exe"; fi
           BIN="target/release/openbitfun-rustdesk${SUFFIX}"
-          "$BIN" --version
-          PROBE="$("$BIN" --probe)"
-          echo "$PROBE"
-          echo "$PROBE" | grep -q '"engine":"rustdesk"'
+          if [ "${{ matrix.job.platform }}" = "darwin" ]; then
+            ARCHS="$(lipo -archs "$BIN")"
+            echo "Built openbitfun-rustdesk archs: $ARCHS"
+            echo "$ARCHS" | grep -qw "${{ matrix.job.flutter_arch }}"
+          fi
+          if [ "${{ matrix.job.platform }}" = "darwin" ] && [ "$(uname -m)" != "${{ matrix.job.flutter_arch }}" ]; then
+            echo "Cross-compiled macOS ${{ matrix.job.flutter_arch }} on $(uname -m); skipping native exec probe"
+          else
+            "$BIN" --version
+            PROBE="$("$BIN" --probe)"
+            echo "$PROBE"
+            echo "$PROBE" | grep -q '"engine":"rustdesk"'
+          fi
 
       - name: Package portable sidecar and native Flutter client archive
         shell: bash
@@ -404,10 +451,20 @@ jobs:
               echo "Unexpected get-task-allow entitlement in staged openbitfun-rd.app!" >&2
               exit 1
             fi
-            # Smoke-test dyld framework loading on the SIP-enabled macOS runner.
-            RD_CLIENT_VER="$("$STAGE/client/openbitfun-rd.app/Contents/MacOS/openbitfun-rd" --version)"
-            echo "Staged openbitfun-rd --version: $RD_CLIENT_VER"
-            test -n "$RD_CLIENT_VER"
+            # Verify target slice matches expected macOS architecture.
+            CLIENT_ARCHS="$(lipo -archs "$STAGE/client/openbitfun-rd.app/Contents/MacOS/openbitfun-rd")"
+            DYLIB_ARCHS="$(lipo -archs "$STAGE/client/openbitfun-rd.app/Contents/Frameworks/liblibrustdesk.dylib")"
+            echo "Staged openbitfun-rd archs=$CLIENT_ARCHS, liblibrustdesk archs=$DYLIB_ARCHS"
+            echo "$CLIENT_ARCHS" | grep -qw "${{ matrix.job.flutter_arch }}"
+            echo "$DYLIB_ARCHS" | grep -qw "${{ matrix.job.flutter_arch }}"
+            # Smoke-test dyld framework loading on native SIP-enabled macOS runners.
+            if [ "$(uname -m)" = "${{ matrix.job.flutter_arch }}" ]; then
+              RD_CLIENT_VER="$("$STAGE/client/openbitfun-rd.app/Contents/MacOS/openbitfun-rd" --version)"
+              echo "Staged openbitfun-rd --version: $RD_CLIENT_VER"
+              test -n "$RD_CLIENT_VER"
+            else
+              echo "Cross-compiled macOS ${{ matrix.job.flutter_arch }} on $(uname -m); skipping native exec smoke test"
+            fi
           elif [ "${{ matrix.job.platform }}" = "win32" ]; then
             cp -a "flutter/build/windows/${{ matrix.job.flutter_arch }}/runner/Release/." "$STAGE/client/"
             if [ -f target/release/deps/dylib_virtual_display.dll ]; then
