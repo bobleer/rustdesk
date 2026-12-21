@@ -798,6 +798,17 @@ fn init_openbitfun_flutter_session() {
     config::Config::set_option("enable-hwcodec".to_string(), "Y".to_string());
     config::Config::set_option("show-remote-cursor".to_string(), "Y".to_string());
     config::Config::set_option("allow-hide-cm".to_string(), "Y".to_string());
+    // Default remote desktop scaling to "Scale adaptive" (fit to window).
+    config::UserDefaultConfig::load().set(
+        config::keys::OPTION_VIEW_STYLE.to_string(),
+        "adaptive".to_string(),
+    );
+    if let Ok(mut defaults) = config::DEFAULT_DISPLAY_SETTINGS.write() {
+        defaults.insert(
+            config::keys::OPTION_VIEW_STYLE.to_string(),
+            "adaptive".to_string(),
+        );
+    }
     if let Ok(theme) = std::env::var("OPENBITFUN_RUSTDESK_THEME") {
         let normalized = match theme.trim().to_ascii_lowercase().as_str() {
             "dark" => Some("dark"),
