@@ -251,6 +251,20 @@ pub fn uses_user_agent() -> bool {
     }
 }
 
+/// Asks OpenBitFun's service to press Ctrl+Alt+Delete. `false` when this host was
+/// not started by it.
+#[cfg(windows)]
+pub fn request_secure_attention() -> bool {
+    #[cfg(not(feature = "flutter"))]
+    if uses_user_agent() {
+        crate::openbitfun_bridge::emit_event(
+            &crate::openbitfun_bridge::protocol::Event::SecureAttention,
+        );
+        return true;
+    }
+    false
+}
+
 /// Restarts that companion process if it has ended.
 #[cfg(windows)]
 pub fn ensure_user_agent() -> ResultType<()> {

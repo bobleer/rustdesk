@@ -249,6 +249,9 @@ pub enum Event {
         stats: Telemetry,
     },
     Detached,
+    /// For the OpenBitFun service that started a Windows host as LocalSystem: press
+    /// Ctrl+Alt+Delete. The service handles it and does not pass it on.
+    SecureAttention,
     Error {
         code: String,
     },

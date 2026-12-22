@@ -2573,6 +2573,11 @@ async fn lock_screen_2() {
 #[tokio::main(flavor = "current_thread")]
 async fn send_sas() -> ResultType<()> {
     if crate::platform::is_physical_console_session().unwrap_or(true) {
+        // Windows accepts this request only from a service. In an OpenBitFun host
+        // that is the service which started it.
+        if crate::common::request_secure_attention() {
+            return Ok(());
+        }
         let mut stream = crate::ipc::connect(1000, crate::POSTFIX_SERVICE).await?;
         timeout(1000, stream.send(&crate::ipc::Data::SAS)).await??;
     } else {

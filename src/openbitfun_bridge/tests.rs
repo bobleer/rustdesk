@@ -686,3 +686,10 @@ fn mouse_and_cursor_coordinates_match_rustdesk_protocol_across_scales() {
     let (lnx, lny) = viewer_bridge::wire_cursor_to_norm(lx, ly, 1920, 0, 3840, 2160, 2.0, "linux");
     assert!((lnx - 0.5).abs() < 1e-3 && (lny - 0.5).abs() < 1e-3);
 }
+
+/// OpenBitFun's Windows service compares this exact line.
+#[test]
+fn secure_attention_request_matches_the_service_contract() {
+    let line = serde_json::to_string(&crate::openbitfun_bridge::protocol::Event::SecureAttention);
+    assert_eq!(line.unwrap(), r#"{"type":"secureAttention"}"#);
+}
