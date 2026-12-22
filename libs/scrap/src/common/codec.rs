@@ -57,6 +57,19 @@ pub enum EncoderCfg {
     VRAM(VRamEncoderConfig),
 }
 
+/// The encoder accepted a frame and has no packet for it. VideoToolbox does this whenever its
+/// realtime rate control is over budget: at 4K it drops three frames in a row, then sends one.
+#[derive(Debug)]
+pub struct EncoderNoOutput;
+
+impl std::fmt::Display for EncoderNoOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("encoder produced no output")
+    }
+}
+
+impl std::error::Error for EncoderNoOutput {}
+
 pub trait EncoderApi {
     fn new(cfg: EncoderCfg, i444: bool) -> ResultType<Self>
     where

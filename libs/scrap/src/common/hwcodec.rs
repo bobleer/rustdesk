@@ -1,5 +1,8 @@
 use crate::{
-    codec::{base_bitrate, codec_thread_num, enable_hwcodec_option, EncoderApi, EncoderCfg},
+    codec::{
+        base_bitrate, codec_thread_num, enable_hwcodec_option, EncoderApi, EncoderCfg,
+        EncoderNoOutput,
+    },
     convert::*,
     CodecFormat, EncodeInput, ImageFormat, ImageRgb, Pixfmt, HW_STRIDE_ALIGN,
 };
@@ -33,6 +36,7 @@ pub const DEFAULT_FPS: i32 = 30;
 const DEFAULT_GOP: i32 = i32::MAX;
 const DEFAULT_HW_QUALITY: Quality = Quality_Default;
 pub const ERR_HEVC_POC: i32 = HwcodecErrno::HWCODEC_ERR_HEVC_COULD_NOT_FIND_POC as i32;
+const ERR_NO_OUTPUT: i32 = HwcodecErrno::HWCODEC_ERR_NO_OUTPUT as i32;
 
 crate::generate_call_macro!(call_yuv, false);
 
@@ -241,6 +245,7 @@ impl HwRamEncoder {
                 data.append(v);
                 Ok(data)
             }
+            Err(ERR_NO_OUTPUT) => Err(EncoderNoOutput.into()),
             Err(code) => Err(anyhow!("RAM encode failed: {}", code)),
         }
     }
@@ -849,5 +854,50 @@ mod inventory_tests {
             ..Default::default()
         };
         assert!(current.covers_this_build());
+    }
+
+    /// Rate control drops frames of a busy 4K picture; that must be told apart from an error.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn videotoolbox_drops_are_reported_as_no_output() {
+        for name in ["h264_videotoolbox", "hevc_videotoolbox"] {
+            let config = HwRamEncoderConfig {
+                name: name.to_owned(),
+                mc_name: None,
+                width: 3840,
+                height: 2160,
+                quality: 0.2,
+                fps: 60,
+                keyframe_interval: None,
+            };
+            // Virtual machines have no hardware encoder.
+            let Ok(mut encoder) = HwRamEncoder::new(EncoderCfg::HWRAM(config), false) else {
+                continue;
+            };
+            let mut seed = 1u32;
+            let yuv: Vec<u8> = (0..encoder.encoder.length)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    seed as u8
+                })
+                .collect();
+            let (mut sent, mut dropped) = (0, 0);
+            for i in 0..24 {
+                match encoder.encode_to_message(EncodeInput::YUV(&yuv), i * 16) {
+                    Ok(_) => sent += 1,
+                    Err(e) if e.is::<EncoderNoOutput>() => dropped += 1,
+                    Err(e) => panic!("{}: {:?}", name, e),
+                }
+            }
+            assert!(
+                sent > 1 && dropped > 0,
+                "{}: {} sent, {} dropped",
+                name,
+                sent,
+                dropped
+            );
+        }
     }
 }

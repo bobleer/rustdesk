@@ -51,6 +51,8 @@ enum HwcodecErrno {
   HWCODEC_SUCCESS = 0,
   HWCODEC_ERR_COMMON = -1,
   HWCODEC_ERR_HEVC_COULD_NOT_FIND_POC = -2,
+  // The encoder took the frame and has no packet for it.
+  HWCODEC_ERR_NO_OUTPUT = -3,
 };
 
 #endif // COMMON_H

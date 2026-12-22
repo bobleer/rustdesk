@@ -734,7 +734,7 @@ fn run(vs: VideoService) -> ResultType<()> {
     let mut mid_data = Vec::new();
     let mut repeat_encode_counter = 0;
     let repeat_encode_max = 10;
-    let mut encode_fail_counter = 0;
+    let mut encode_failures = EncodeFailures::default();
     let mut first_frame = true;
     // Set once the encoder emits its first packet; until then it may legitimately return nothing.
     let mut encoder_warmed_up = false;
@@ -767,7 +767,7 @@ fn run(vs: VideoService) -> ResultType<()> {
         )?;
         // On macOS, a refresh here would destroy a hardware encoder that has been fed a frame but
         // not yet produced its first packet, restarting the warm-up forever. Defer until it has;
-        // one that never does is still switched away from by max_fail_times in handle_one_frame.
+        // one that never does is still switched away from by EncodeFailures in handle_one_frame.
         if sp.is_option_true(OPTION_REFRESH)
             && refresh_allowed(first_frame, encoder_warmed_up, encoder.latency_free())
         {
@@ -883,7 +883,7 @@ fn run(vs: VideoService) -> ResultType<()> {
                         ms,
                         &mut encoder,
                         recorder.clone(),
-                        &mut encode_fail_counter,
+                        &mut encode_failures,
                         &mut first_frame,
                         &mut encoder_warmed_up,
                         capture_width,
@@ -940,7 +940,10 @@ fn run(vs: VideoService) -> ResultType<()> {
                 }
                 if !encoder.latency_free() && yuv.len() > 0 {
                     // yun.len() > 0 means the frame is not texture.
-                    if repeat_encode_counter < repeat_encode_max {
+                    // A dropped frame is encoded again until it gets out: on a screen that has
+                    // stopped changing nothing else would deliver it.
+                    if repeat_encode_counter < repeat_encode_max || encode_failures.frame_dropped()
+                    {
                         repeat_encode_counter += 1;
                         let send_conn_ids = handle_one_frame(
                             display_idx,
@@ -949,7 +952,7 @@ fn run(vs: VideoService) -> ResultType<()> {
                             ms,
                             &mut encoder,
                             recorder.clone(),
-                            &mut encode_fail_counter,
+                            &mut encode_failures,
                             &mut first_frame,
                             &mut encoder_warmed_up,
                             capture_width,
@@ -1318,6 +1321,39 @@ fn refresh_allowed(unfed: bool, warmed_up: bool, latency_free: bool) -> bool {
     !cfg!(target_os = "macos") || unfed || warmed_up || latency_free
 }
 
+/// Consecutive encodes without a packet, by cause.
+#[derive(Default)]
+struct EncodeFailures {
+    errors: usize,
+    dropped: usize,
+    dropped_since: Option<Instant>,
+}
+
+impl EncodeFailures {
+    /// Rate control drops a few frames at a time; an encoder that stays silent for both this
+    /// long and this many frames is broken. The count matters at low frame rates.
+    const MAX_SILENCE: Duration = Duration::from_secs(1);
+    const MIN_DROPPED: usize = 10;
+
+    fn on_error(&mut self) -> usize {
+        self.errors += 1;
+        self.errors
+    }
+
+    /// Returns whether the encoder has to be given up.
+    fn on_dropped(&mut self, now: Instant) -> bool {
+        self.dropped += 1;
+        let since = *self.dropped_since.get_or_insert(now);
+        self.dropped >= Self::MIN_DROPPED
+            && now.saturating_duration_since(since) >= Self::MAX_SILENCE
+    }
+
+    /// The latest frame never left the encoder.
+    fn frame_dropped(&self) -> bool {
+        self.dropped > 0
+    }
+}
+
 #[inline]
 fn handle_one_frame(
     display: usize,
@@ -1326,7 +1362,7 @@ fn handle_one_frame(
     ms: i64,
     encoder: &mut Encoder,
     recorder: Arc<Mutex<Option<Recorder>>>,
-    encode_fail_counter: &mut usize,
+    encode_failures: &mut EncodeFailures,
     first_frame: &mut bool,
     encoder_warmed_up: &mut bool,
     width: usize,
@@ -1347,7 +1383,7 @@ fn handle_one_frame(
     *first_frame = false;
     match encoder.encode_to_message(frame, ms) {
         Ok(mut vf) => {
-            *encode_fail_counter = 0;
+            *encode_failures = Default::default();
             *encoder_warmed_up = true;
             vf.display = display as _;
             let mut msg = Message::new();
@@ -1361,20 +1397,28 @@ fn handle_one_frame(
         }
         Err(e) => {
             vpx_no_output = e.is::<scrap::VpxNoOutput>();
-            *encode_fail_counter += 1;
-            // Encoding errors are not frequent except on Android
-            if !cfg!(target_os = "android") {
-                log::error!("encode fail: {e:?}, times: {}", *encode_fail_counter,);
-            }
-            let max_fail_times = if cfg!(target_os = "android") && encoder.is_hardware() {
-                9
-            } else {
-                3
-            };
             let repeat = !encoder.latency_free();
-            // repeat encoders can reach max_fail_times on the first frame
-            if (first && !repeat) || *encode_fail_counter >= max_fail_times {
-                *encode_fail_counter = 0;
+            let dropped = cfg!(target_os = "macos")
+                && repeat
+                && e.is::<scrap::codec::EncoderNoOutput>();
+            let exhausted = if dropped {
+                encode_failures.on_dropped(Instant::now())
+            } else {
+                let times = encode_failures.on_error();
+                // Encoding errors are not frequent except on Android
+                if !cfg!(target_os = "android") {
+                    log::error!("encode fail: {e:?}, times: {times}");
+                }
+                let max_fail_times = if cfg!(target_os = "android") && encoder.is_hardware() {
+                    9
+                } else {
+                    3
+                };
+                times >= max_fail_times
+            };
+            // repeat encoders can use up their attempts on the first frame
+            if (first && !repeat) || exhausted {
+                *encode_failures = Default::default();
                 if encoder.is_hardware() {
                     encoder.disable();
                     log::error!("switch due to encoding fails, first frame: {first}, error: {e:?}");
@@ -1625,7 +1669,8 @@ fn handle_screenshot(screenshot: Screenshot, msg: String, w: usize, h: usize, da
 
 #[cfg(test)]
 mod tests {
-    use super::refresh_allowed;
+    use super::{refresh_allowed, EncodeFailures};
+    use std::time::{Duration, Instant};
 
     #[test]
     fn refresh_waits_for_hw_encoder_warmup() {
@@ -1638,5 +1683,29 @@ mod tests {
         assert!(refresh_allowed(false, false, true));
         // Nothing fed yet: no warm-up to lose, and a refresh can restart a stalled capturer.
         assert!(refresh_allowed(true, false, false));
+    }
+
+    #[test]
+    fn only_lasting_silence_gives_up_an_encoder_that_drops_frames() {
+        let start = Instant::now();
+        for fps in [5, 30, 60, 120] {
+            let frame = Duration::from_secs(1) / fps;
+            // The 4K VideoToolbox pattern: three dropped, one sent, for ten seconds.
+            let mut failures = EncodeFailures::default();
+            for i in 0..fps * 10 {
+                if i % 4 == 3 {
+                    failures = Default::default();
+                    assert!(!failures.frame_dropped());
+                } else {
+                    assert!(!failures.on_dropped(start + frame * i), "{fps} fps");
+                    assert!(failures.frame_dropped());
+                }
+            }
+            // An encoder that never answers is given up after a second, or ten frames.
+            let mut failures = EncodeFailures::default();
+            let given_up = (0..).find(|i| failures.on_dropped(start + frame * *i)).unwrap();
+            let expected = (fps as i64).max(9);
+            assert!((given_up as i64 - expected).abs() <= 1, "{fps} fps: {given_up}");
+        }
     }
 }

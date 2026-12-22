@@ -13,6 +13,7 @@ enum Outcome {
     Frame,
     Empty,
     Dropped,
+    NoOutput,
     Error,
 }
 
@@ -21,6 +22,7 @@ struct State {
     calls: usize,
     disabled: usize,
     inputs: Vec<Vec<u8>>,
+    latency_free: bool,
 }
 
 struct ScriptedEncoder(Rc<RefCell<State>>);
@@ -43,6 +45,7 @@ impl EncoderApi for ScriptedEncoder {
             }
             Outcome::Empty => Ok(VideoFrame::new()),
             Outcome::Dropped => Err(scrap::VpxNoOutput.into()),
+            Outcome::NoOutput => Err(EncoderNoOutput.into()),
             Outcome::Error => bail!("injected encoding error"),
         }
     }
@@ -63,7 +66,7 @@ impl EncoderApi for ScriptedEncoder {
         false
     }
     fn latency_free(&self) -> bool {
-        true
+        self.0.borrow().latency_free
     }
     fn is_hardware(&self) -> bool {
         true
@@ -79,6 +82,7 @@ fn encoder(outcomes: &[Outcome]) -> (Encoder, Rc<RefCell<State>>) {
         calls: 0,
         disabled: 0,
         inputs: Vec::new(),
+        latency_free: true,
     }));
     (
         Encoder {
@@ -227,7 +231,7 @@ fn vpx_dropped_capture_repeats_the_latest_frame() {
 
         let latest_yuv = [2];
         refresh.on_frame(&EncodeInput::YUV(&latest_yuv));
-        let mut normal_failures = 0;
+        let mut normal_failures = Default::default();
         let mut first_frame = false;
         let mut encoder_warmed_up = false;
         let result = handle_one_frame(
@@ -286,7 +290,7 @@ fn captured_frame_errors_do_not_enable_repeat() {
         let mut refresh = new_refresh(VideoSource::Monitor, codec, &sp, &recorder, 0, 1, 1);
         let (mut encoder, state) = encoder(&[outcome, Outcome::Frame]);
         refresh.on_frame(&EncodeInput::YUV(&[1]));
-        let mut normal_failures = 0;
+        let mut normal_failures = Default::default();
         let mut first_frame = false;
         let mut encoder_warmed_up = false;
         let result = handle_one_frame(
@@ -525,7 +529,7 @@ fn repeats_leave_normal_failure_tracking_and_switching_intact() {
     let (mut encoder, state) = encoder(&outcomes);
     refresh.on_frame(&EncodeInput::YUV(&[1]));
     refresh.on_encoded(true);
-    let mut normal_failures = 0;
+    let mut normal_failures = Default::default();
     let mut first_frame = false;
     let mut encoder_warmed_up = false;
     handle_one_frame(
@@ -576,4 +580,71 @@ fn repeats_leave_normal_failure_tracking_and_switching_intact() {
     );
     assert_eq!(result.unwrap_err().to_string(), "SWITCH");
     assert_eq!(state.borrow().disabled, 1);
+}
+
+#[test]
+fn hardware_drops_do_not_end_static_refresh() {
+    use Outcome::*;
+    let sp = GenericService::new("repeat-hw-drops-test".to_owned(), false);
+    let (tx, rx) = mpsc::unbounded_channel();
+    sp.on_subscribe(ConnInner::new(1, None, Some(tx)));
+    let recorder = Arc::new(Mutex::new(None));
+    for codec in [CodecFormat::H264, CodecFormat::H265] {
+        let sent = rx.len();
+        let mut refresh = new_refresh(VideoSource::Monitor, codec, &sp, &recorder, 0, 1, 1);
+        let (mut encoder, state) =
+            encoder(&[NoOutput, NoOutput, NoOutput, Frame, NoOutput, NoOutput, NoOutput, Frame]);
+        refresh.on_frame(&EncodeInput::YUV(&[1]));
+        refresh.on_encoded(true);
+        for _ in 0..8 {
+            attempt(&mut refresh, &mut encoder);
+        }
+        assert_eq!(state.borrow().calls, 8, "{codec:?}");
+        assert_eq!(rx.len() - sent, 2, "{codec:?}");
+    }
+}
+
+#[test]
+fn rate_control_drops_keep_the_hardware_encoder() {
+    use super::super::{handle_one_frame, EncodeFailures};
+    use Outcome::*;
+    let sp = GenericService::new("hw-drops-test".to_owned(), false);
+    let recorder = Arc::new(Mutex::new(None));
+    let run = |outcomes: &[Outcome]| {
+        let (mut encoder, state) = encoder(outcomes);
+        state.borrow_mut().latency_free = false;
+        let mut failures = EncodeFailures::default();
+        let (mut first_frame, mut warmed_up) = (true, false);
+        let results: Vec<bool> = outcomes
+            .iter()
+            .map(|_| {
+                handle_one_frame(
+                    0,
+                    &sp,
+                    EncodeInput::YUV(&[1]),
+                    0,
+                    &mut encoder,
+                    recorder.clone(),
+                    &mut failures,
+                    &mut first_frame,
+                    &mut warmed_up,
+                    1,
+                    1,
+                )
+                .is_ok()
+            })
+            .collect();
+        let disabled = state.borrow().disabled;
+        (results, disabled)
+    };
+    let drops = [Frame, NoOutput, NoOutput, NoOutput, Frame, NoOutput, NoOutput, NoOutput];
+    if cfg!(target_os = "macos") {
+        assert_eq!(run(&drops), (vec![true; 8], 0));
+    }
+    if !cfg!(target_os = "android") {
+        assert_eq!(
+            run(&[Frame, Error, Error, Error]),
+            (vec![true, true, true, false], 1)
+        );
+    }
 }

@@ -363,7 +363,9 @@ private:
     }
   _exit:
     av_packet_unref(pkt_);
-    return encoded ? 0 : -1;
+    if (encoded)
+      return HWCODEC_SUCCESS;
+    return ret == AVERROR(EAGAIN) ? HWCODEC_ERR_NO_OUTPUT : HWCODEC_ERR_COMMON;
   }
 
   int fill_frame(AVFrame *frame, uint8_t *data, int data_length,

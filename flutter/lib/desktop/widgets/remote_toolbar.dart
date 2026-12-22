@@ -1535,18 +1535,23 @@ class _InlineMonitorSegmentState extends State<_InlineMonitorSegment> {
           child: Container(
             constraints: const BoxConstraints(minWidth: 24, minHeight: 22),
             padding: const EdgeInsets.symmetric(horizontal: 6),
-            alignment: Alignment.center,
             decoration: BoxDecoration(
               color: bg,
               borderRadius: BorderRadius.circular(5),
             ),
-            child: Text(
-              '${widget.index + 1}',
-              style: TextStyle(
-                color: fg,
-                fontSize: 12,
-                height: 1.1,
-                fontWeight: widget.active ? FontWeight.w600 : FontWeight.w500,
+            // Not `Container.alignment`: it fills the bounded cross axis and
+            // stretches the whole toolbar to the window.
+            child: Center(
+              widthFactor: 1,
+              heightFactor: 1,
+              child: Text(
+                '${widget.index + 1}',
+                style: TextStyle(
+                  color: fg,
+                  fontSize: 12,
+                  height: 1.1,
+                  fontWeight: widget.active ? FontWeight.w600 : FontWeight.w500,
+                ),
               ),
             ),
           ),

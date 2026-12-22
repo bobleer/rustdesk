@@ -2,7 +2,7 @@ use super::{GenericService, VideoFrameController, VideoSource};
 use base::message_proto::Message;
 use hbb_common::{bail, ResultType};
 use scrap::{
-    codec::{Encoder, EncoderCfg, BR_BALANCED, BR_BEST, BR_SPEED},
+    codec::{Encoder, EncoderCfg, EncoderNoOutput, BR_BALANCED, BR_BEST, BR_SPEED},
     record::Recorder,
     CodecFormat, EncodeInput,
 };
@@ -108,7 +108,7 @@ impl<'a> StaticRefresh<'a> {
                 "h264_qsv" | "hevc_qsv" => HardwareBackend::Qsv,
                 "h264_amf" | "hevc_amf" => HardwareBackend::Amf,
                 "h264_vaapi" => HardwareBackend::Vaapi,
-                "hevc_videotoolbox" => HardwareBackend::VideoToolbox,
+                "h264_videotoolbox" | "hevc_videotoolbox" => HardwareBackend::VideoToolbox,
                 "h264_mediacodec" | "hevc_mediacodec" => HardwareBackend::MediaCodec,
                 _ => HardwareBackend::Other,
             },
@@ -265,8 +265,11 @@ impl<'a> StaticRefresh<'a> {
                 Ok(vf) => vf,
                 Err(error) => {
                     self.repeat_no_outputs += 1;
-                    self.repeat_failures += 1;
-                    if error.is::<scrap::VpxNoOutput>() {
+                    let dropped = error.is::<EncoderNoOutput>();
+                    if !dropped {
+                        self.repeat_failures += 1;
+                    }
+                    if dropped || error.is::<scrap::VpxNoOutput>() {
                         hbb_common::throttled_log!(
                             Duration::from_secs(60),
                             trace,
