@@ -89,6 +89,16 @@ pub async fn run_host(start: Start, mut shutdown: watch::Receiver<bool>) -> Resu
     let config_dir = init_isolated_config("host", Some(&start.token), start.view_only)?;
     let _cleanup = TempDirGuard(config_dir);
 
+    // A LocalSystem host hands files, clipboard and terminals to the signed-in
+    // user. Without that process it must not serve the session as SYSTEM.
+    #[cfg(windows)]
+    if let Err(err) = crate::openbitfun_bridge::user_agent::activate(start.view_only) {
+        emit_event(&Event::Error {
+            code: "user_agent_unavailable".into(),
+        });
+        return Err(err);
+    }
+
     if start.max_width == 0 && start.max_height == 0 {
         std::env::set_var("OPENBITFUN_RUSTDESK_AUTO_1080P", "1");
     } else {

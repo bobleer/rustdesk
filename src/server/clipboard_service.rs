@@ -196,7 +196,7 @@ impl Handler {
 
     fn get_clipboard_msg(&mut self) -> Option<Message> {
         #[cfg(target_os = "windows")]
-        if crate::common::is_server() && crate::platform::is_root() {
+        if crate::common::need_fs_cm_send_files() && crate::platform::is_root() {
             match self.read_clipboard_from_cm_ipc() {
                 Err(e) => {
                     log::error!("Failed to read clipboard from cm: {}", e);

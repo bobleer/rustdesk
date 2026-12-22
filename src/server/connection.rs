@@ -3123,7 +3123,11 @@ impl Connection<'_> {
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn try_start_cm_ipc(&mut self) {
-        if std::env::var_os("OPENBITFUN_RUSTDESK_NO_CM").is_some() {
+        #[cfg(windows)]
+        let in_process = !crate::common::uses_user_agent();
+        #[cfg(not(windows))]
+        let in_process = true;
+        if in_process && std::env::var_os("OPENBITFUN_RUSTDESK_NO_CM").is_some() {
             if let Some(p) = self.start_cm_ipc_para.take() {
                 tokio::spawn(crate::ui_cm_interface::run_in_process_fs(
                     p.rx_to_cm,
@@ -4435,6 +4439,12 @@ impl Connection<'_> {
     // Note: Only local and domain users are supported, Microsoft account (online account) not supported for now.
     #[cfg(target_os = "windows")]
     fn fill_terminal_user_token(&mut self, username: &str, password: &str) -> Option<&'static str> {
+        // A LocalSystem OpenBitFun host only ever opens terminals as the signed-in
+        // user. Administrator credentials must not turn into a SYSTEM shell.
+        if crate::common::uses_user_agent() {
+            return self.handle_installed_user();
+        }
+
         // No need to check if the password is empty.
         if !username.is_empty() {
             return self.handle_administrator_check(username, password);
@@ -4489,7 +4499,12 @@ impl Connection<'_> {
 
     #[cfg(target_os = "windows")]
     fn handle_installed_user(&mut self) -> Option<&'static str> {
-        let session_id = crate::platform::get_current_session_id(true);
+        // An OpenBitFun host serves exactly the session it was started in.
+        let session_id = if crate::common::uses_user_agent() {
+            crate::platform::get_current_process_session_id().unwrap_or(0xFFFFFFFF)
+        } else {
+            crate::platform::get_current_session_id(true)
+        };
         if session_id == 0xFFFFFFFF {
             return Some("Failed to get current session id.");
         }
@@ -4988,7 +5003,10 @@ impl Connection<'_> {
             err = "No permission".to_string();
         } else {
             err = "No need to elevate".to_string();
-            if !crate::platform::is_installed() && !portable_client::running() {
+            if !crate::platform::is_installed()
+                && !crate::platform::is_root()
+                && !portable_client::running()
+            {
                 err = portable_client::start_portable_service(para)
                     .err()
                     .map_or("".to_string(), |e| e.to_string());
@@ -6804,7 +6822,16 @@ async fn start_ipc(
                 #[cfg(not(any(target_os = "linux")))]
                 {
                     log::debug!("Start cm");
-                    res = crate::platform::run_as_user(args.clone());
+                    #[cfg(windows)]
+                    if crate::common::uses_user_agent() {
+                        res = crate::common::ensure_user_agent().map(|_| None);
+                    } else {
+                        res = crate::platform::run_as_user(args.clone());
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        res = crate::platform::run_as_user(args.clone());
+                    }
                 }
                 #[cfg(target_os = "linux")]
                 {

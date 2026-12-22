@@ -4,6 +4,7 @@
 pub mod host;
 pub mod probe;
 pub mod protocol;
+pub(crate) mod user_agent;
 pub mod viewer_bridge;
 
 #[cfg(test)]
@@ -40,6 +41,19 @@ pub fn run_cli() -> Result<()> {
     }
     if has_flag("--viewer") {
         return run_viewer_mode();
+    }
+    if has_flag(user_agent::AGENT_FLAG) {
+        return user_agent::run(&args);
+    }
+    // ConPTY cannot be created across users, so a SYSTEM host starts this
+    // executable once more with the signed-in user's token for each terminal.
+    #[cfg(windows)]
+    if args.first().is_some_and(|arg| arg == "--terminal-helper") {
+        return crate::server::terminal_helper::run_terminal_helper(&args[1..]);
+    }
+    // Never mistake an unknown mode for a host waiting on stdin.
+    if let Some(unknown) = args.iter().find(|arg| *arg != "--host") {
+        return Err(anyhow!("unsupported argument: {unknown}"));
     }
 
     run_host_mode()

@@ -236,11 +236,39 @@ pub fn is_server() -> bool {
     *IS_SERVER
 }
 
+/// `true` in an OpenBitFun host running as LocalSystem. Files, clipboard and
+/// terminals then belong to the signed-in user's companion process.
+#[cfg(windows)]
+#[inline]
+pub fn uses_user_agent() -> bool {
+    #[cfg(not(feature = "flutter"))]
+    {
+        crate::openbitfun_bridge::user_agent::is_active()
+    }
+    #[cfg(feature = "flutter")]
+    {
+        false
+    }
+}
+
+/// Restarts that companion process if it has ended.
+#[cfg(windows)]
+pub fn ensure_user_agent() -> ResultType<()> {
+    #[cfg(not(feature = "flutter"))]
+    {
+        crate::openbitfun_bridge::user_agent::ensure_running()
+    }
+    #[cfg(feature = "flutter")]
+    {
+        bail!("no user agent in this build")
+    }
+}
+
 #[inline]
 pub fn need_fs_cm_send_files() -> bool {
     #[cfg(windows)]
     {
-        is_server()
+        is_server() || uses_user_agent()
     }
     #[cfg(not(windows))]
     {

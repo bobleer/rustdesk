@@ -848,6 +848,35 @@ pub fn run_as_user(arg: Vec<&str>) -> ResultType<Option<std::process::Child>> {
     run_exe_in_cur_session(std::env::current_exe()?.to_str().unwrap_or(""), arg, false)
 }
 
+/// Starts this executable as the signed-in user of the current session and
+/// returns its process handle, which the caller must close.
+pub fn launch_self_as_session_user(args: Vec<&str>) -> ResultType<HANDLE> {
+    use std::os::windows::ffi::OsStrExt;
+    let Some(session_id) = get_current_process_session_id() else {
+        bail!("Failed to get current process session id");
+    };
+    let cmd = format!("\"{}\" {}", std::env::current_exe()?.display(), args.join(" "));
+    let wide: Vec<u16> = std::ffi::OsStr::new(&cmd)
+        .encode_wide()
+        .chain(Some(0).into_iter())
+        .collect();
+    // `LaunchProcessWin` copies the command line into a MAX_PATH buffer.
+    if wide.len() > winapi::shared::minwindef::MAX_PATH {
+        bail!("Command line is too long");
+    }
+    let mut token_pid = 0;
+    let process =
+        unsafe { LaunchProcessWin(wide.as_ptr(), session_id, TRUE, FALSE, &mut token_pid) };
+    if process.is_null() {
+        bail!(
+            "Failed to launch a process for the user of session {}: {}",
+            session_id,
+            io::Error::last_os_error()
+        );
+    }
+    Ok(process)
+}
+
 pub fn run_exe_direct(
     exe: &str,
     arg: Vec<&str>,
