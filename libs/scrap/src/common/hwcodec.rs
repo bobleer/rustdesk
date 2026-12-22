@@ -49,6 +49,8 @@ pub struct HwRamEncoderConfig {
     pub width: usize,
     pub height: usize,
     pub quality: f32,
+    /// Frame rate the rate control budgets bits for.
+    pub fps: u32,
     pub keyframe_interval: Option<usize>,
 }
 
@@ -80,7 +82,7 @@ impl EncoderApi for HwRamEncoder {
                     pixfmt: DEFAULT_PIXFMT,
                     align: HW_STRIDE_ALIGN as _,
                     kbs: bitrate as i32,
-                    fps: DEFAULT_FPS,
+                    fps: config.fps as i32,
                     gop,
                     quality: DEFAULT_HW_QUALITY,
                     rc,
@@ -494,6 +496,10 @@ fn get_mime_type(codec: DataFormat) -> &'static str {
 pub struct HwCodecConfig {
     #[serde(default)]
     pub signature: u64,
+    /// Whether the probe covered GPU-texture codecs. An inventory written by a build
+    /// without them must be probed again, or an upgrade would never use them.
+    #[serde(default)]
+    pub vram_probed: bool,
     #[serde(default)]
     pub ram_encode: Vec<CodecInfo>,
     #[serde(default)]
@@ -520,6 +526,11 @@ struct HwCodecConfig2 {
 // portable: ui start check process, check process send to ui
 // sciter and unilink: get from ipc server
 impl HwCodecConfig {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn covers_this_build(&self) -> bool {
+        self.vram_probed || !cfg!(feature = "vram")
+    }
+
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub fn set(config: String) {
         let config = serde_json::from_str(&config).unwrap_or_default();
@@ -552,6 +563,10 @@ impl HwCodecConfig {
         }
         let c: HwCodecConfig = serde_json::from_str(&raw.config).ok()?;
         let new_signature = hwcodec::common::get_gpu_signature();
+        if !c.covers_this_build() {
+            log::info!("cached hwcodec config lacks vram codecs, probe again");
+            return None;
+        }
         if c.signature != new_signature {
             log::info!(
                 "cached hwcodec gpu signature changed, {} -> {}",
@@ -642,7 +657,7 @@ impl HwCodecConfig {
                     let c = hbb_common::config::common_load::<HwCodecConfig2>("_hwcodec");
                     let c: HwCodecConfig = serde_json::from_str(&c.config).unwrap_or_default();
                     let new_signature = hwcodec::common::get_gpu_signature();
-                    if c.signature == new_signature {
+                    if c.signature == new_signature && c.covers_this_build() {
                         log::debug!("load cached hwcodec config: {c:?}");
                         *CONFIG.lock().unwrap() = Some(c.clone());
                         c
@@ -742,6 +757,7 @@ pub fn check_available_hwcodec() -> String {
         #[cfg(feature = "vram")]
         vram_decode: vram.1,
         signature: hwcodec::common::get_gpu_signature(),
+        vram_probed: cfg!(feature = "vram"),
     };
     log::debug!("{c:?}");
     serde_json::to_string(&c).unwrap_or_default()
@@ -761,6 +777,7 @@ pub fn check_available_hwcodec_decoders() -> String {
         #[cfg(feature = "vram")]
         vram_decode: crate::vram::check_available_vram().1,
         signature: hwcodec::common::get_gpu_signature(),
+        vram_probed: cfg!(feature = "vram"),
     };
     log::info!(
         "hwcodec client decoders ready: ram_decode={}, signature={}",
@@ -816,4 +833,21 @@ pub fn start_check_process() {
     ONCE.call_once(|| {
         std::thread::spawn(f);
     });
+}
+
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod inventory_tests {
+    use super::*;
+
+    #[test]
+    fn an_inventory_probed_without_vram_is_reused_only_by_builds_without_vram() {
+        let legacy: HwCodecConfig = serde_json::from_str(r#"{"signature":7}"#).unwrap();
+        assert!(!legacy.vram_probed);
+        assert_eq!(legacy.covers_this_build(), !cfg!(feature = "vram"));
+        let current = HwCodecConfig {
+            vram_probed: true,
+            ..Default::default()
+        };
+        assert!(current.covers_this_build());
+    }
 }

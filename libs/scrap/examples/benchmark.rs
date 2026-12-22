@@ -263,6 +263,7 @@ mod hw {
                 width,
                 height,
                 quality,
+                fps: scrap::hwcodec::DEFAULT_FPS as u32,
                 keyframe_interval: None,
             }),
             false,

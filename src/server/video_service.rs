@@ -652,6 +652,7 @@ fn run(vs: VideoService) -> ResultType<()> {
     let mut video_qos = VIDEO_QOS.lock().unwrap();
     let mut spf = video_qos.spf();
     let mut quality = video_qos.ratio();
+    let encoder_fps = video_qos.encoder_fps();
     let record_incoming = config::option2bool(
         "allow-auto-record-incoming",
         &Config::get_option("allow-auto-record-incoming"),
@@ -662,6 +663,7 @@ fn run(vs: VideoService) -> ResultType<()> {
         &c,
         sp.name(),
         quality,
+        encoder_fps,
         client_record,
         record_incoming,
         last_portable_service_running,
@@ -682,6 +684,7 @@ fn run(vs: VideoService) -> ResultType<()> {
                 &c,
                 sp.name(),
                 quality,
+                encoder_fps,
                 client_record,
                 record_incoming,
                 last_portable_service_running,
@@ -756,6 +759,7 @@ fn run(vs: VideoService) -> ResultType<()> {
             &mut encoder,
             &mut quality,
             &mut spf,
+            encoder_fps,
             client_record,
             &mut send_counter,
             &mut second_instant,
@@ -1072,6 +1076,7 @@ fn setup_encoder(
     c: &CapturerInfo,
     name: String,
     quality: f32,
+    encoder_fps: u32,
     client_record: bool,
     record_incoming: bool,
     last_portable_service_running: bool,
@@ -1088,6 +1093,7 @@ fn setup_encoder(
         &c,
         name.to_string(),
         quality,
+        encoder_fps,
         client_record || record_incoming,
         last_portable_service_running,
         source,
@@ -1104,6 +1110,7 @@ fn get_encoder_config(
     c: &CapturerInfo,
     _name: String,
     quality: f32,
+    _encoder_fps: u32,
     record: bool,
     _portable_service: bool,
     _source: VideoSource,
@@ -1127,6 +1134,7 @@ fn get_encoder_config(
                     width: c.width,
                     height: c.height,
                     quality,
+                    fps: _encoder_fps,
                     feature,
                     keyframe_interval,
                 });
@@ -1139,6 +1147,7 @@ fn get_encoder_config(
                     width: c.width,
                     height: c.height,
                     quality,
+                    fps: _encoder_fps,
                     keyframe_interval,
                 });
             }
@@ -1502,6 +1511,7 @@ fn check_qos(
     encoder: &mut Encoder,
     ratio: &mut f32,
     spf: &mut Duration,
+    encoder_fps: u32,
     client_record: bool,
     send_counter: &mut usize,
     second_instant: &mut Instant,
@@ -1521,6 +1531,10 @@ fn check_qos(
                 bail!("SWITCH");
             }
         }
+    }
+    if encoder.is_hardware() && encoder_fps != video_qos.encoder_fps() {
+        log::info!("switch due to encoder frame rate changed, was {encoder_fps}");
+        bail!("SWITCH");
     }
     if client_record != video_qos.record() {
         log::info!("switch due to record changed");

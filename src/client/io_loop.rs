@@ -2516,6 +2516,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     Some(misc::Union::SupportedEncoding(e)) => {
                         log::info!("update supported encoding:{:?}", e);
                         self.handler.lc.write().unwrap().supported_encoding = e;
+                        self.handler.sync_preset_fps();
                     }
                     Some(misc::Union::FollowCurrentDisplay(d_idx)) => {
                         self.handler.set_current_display(d_idx);

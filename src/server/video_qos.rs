@@ -7,7 +7,7 @@ use std::{
 
 /*
 FPS adjust:
-a. new user connected => set to INIT_FPS
+a. new user connected => set to INIT_FPS, or FPS when the viewer asks for more than FPS
 b. TestDelay reply => update the user's fps from the excess delay, the reply's delay
    above the baseline this connection has shown so far:
      startup: two consecutive replies with excess < 50 ms permit doubling toward
@@ -38,6 +38,10 @@ b. 3 seconds timeout => update ratio according to network delay
     one slow reply or one short stall does not, and one user's spike is never paired
     with another user's confirmation.
 c. confirmed congestion => decrease ratio at once, when the 3 seconds cooldown allows
+d. viewer cap above FPS and a Balanced/Best preset => the ratio may climb past the preset,
+   up to HIGH_FPS_BR_MULTIPLE and PROBE_MAX_KBPS, while the delay stays low and the screen
+   changes. The first late reply or overdue probe gives everything above the preset back
+   without waiting for confirmation, and lowers that ceiling for PROBE_CEILING_HOLD.
 
 delay:
     TestDelay shares the video stream, so it measures the queue in front of it rather
@@ -59,6 +63,16 @@ const BR_MAX: f32 = 40.0; // 2000 * 2 / 100
 const BR_MIN: f32 = 0.2;
 const BR_MIN_HIGH_RESOLUTION: f32 = 0.1; // For high resolution, BR_MIN is still too high, so we set a lower limit
 const MAX_BR_MULTIPLE: f32 = 1.0;
+// Presets are sized for 30 fps. Sessions above that may use spare bandwidth, bounded
+// in absolute terms so one session stays under the relay's per-account rate limit.
+const HIGH_FPS_BR_MULTIPLE: f32 = 3.0;
+const PROBE_MAX_KBPS: u32 = 12_000;
+const PROBE_OVERDUE_MS: u128 = 500;
+const PROBE_CEILING_HOLD: Duration = Duration::from_secs(60);
+
+// Hardware encoders budget bits per frame from a frame rate fixed at creation.
+const ENCODER_FPS_LEVELS: [u32; 3] = [30, 60, 120];
+const ENCODER_FPS_LOWER_HOLD: Duration = Duration::from_secs(10);
 
 const HISTORY_DELAY_LEN: usize = 2;
 const ADJUST_RATIO_INTERVAL: usize = 3; // Adjust quality ratio every 3 seconds
@@ -214,6 +228,10 @@ impl UserDelay {
         }
     }
 
+    fn shows_headroom(&self) -> bool {
+        self.good_samples >= 3 && self.consecutive_bad_samples == 0
+    }
+
     // Bitrate is cut on confirmation only: two bad replies in a row, or a probe still
     // outstanding at the second tick past two seconds.  One slow reply or one short
     // stall is jitter, and a static screen would never earn the cut back.
@@ -279,6 +297,25 @@ impl UserData {
         }
         fps.clamp(MIN_FPS, MAX_FPS)
     }
+
+    fn init_fps(&self) -> u32 {
+        init_fps(self.fps_cap())
+    }
+}
+
+fn init_fps(cap: u32) -> u32 {
+    if cap > FPS {
+        FPS
+    } else {
+        INIT_FPS.min(cap)
+    }
+}
+
+fn encoder_fps_level(cap: u32) -> u32 {
+    ENCODER_FPS_LEVELS
+        .into_iter()
+        .find(|level| cap <= *level)
+        .unwrap_or(MAX_FPS)
 }
 
 #[derive(Default, Debug, Clone)]
@@ -297,6 +334,9 @@ pub struct VideoQoS {
     adjust_ratio_instant: Instant,
     abr_config: bool,
     first_reply_adjusts_ratio: bool, // false on Linux, where it can create vaapi twice
+    probe_ceiling: Option<(f32, Instant)>, // ratio above the preset that congested, and when
+    encoder_fps: Option<u32>,        // frame rate running encoders were configured for
+    encoder_fps_low_since: Option<Instant>,
     #[cfg(test)]
     test_now: Option<Instant>,
 }
@@ -312,6 +352,9 @@ impl Default for VideoQoS {
             adjust_ratio_instant: Instant::now(),
             abr_config: true,
             first_reply_adjusts_ratio: !cfg!(target_os = "linux"),
+            probe_ceiling: None,
+            encoder_fps: None,
+            encoder_fps_low_since: None,
             #[cfg(test)]
             test_now: None,
         }
@@ -353,6 +396,32 @@ impl VideoQoS {
         } else {
             FPS
         }
+    }
+
+    /// Frame rate hardware encoders should be configured for. A changed value means the
+    /// encoder has to be recreated, so small cap changes and short dips keep the level.
+    pub fn encoder_fps(&mut self) -> u32 {
+        let cap = self.highest_fps();
+        let wanted = encoder_fps_level(cap);
+        let Some(current) = self.encoder_fps else {
+            self.encoder_fps = Some(wanted);
+            return wanted;
+        };
+        if cap * 5 > current * 6 {
+            self.encoder_fps = Some(wanted);
+            self.encoder_fps_low_since = None;
+        } else if wanted < current {
+            let since = self.encoder_fps_low_since.unwrap_or_else(|| self.now());
+            if self.since(since) >= ENCODER_FPS_LOWER_HOLD {
+                self.encoder_fps = Some(wanted);
+                self.encoder_fps_low_since = None;
+            } else {
+                self.encoder_fps_low_since = Some(since);
+            }
+        } else {
+            self.encoder_fps_low_since = None;
+        }
+        self.encoder_fps.unwrap_or(wanted)
     }
 
     // Store bitrate for later use
@@ -451,6 +520,7 @@ impl VideoQoS {
             user.quality = quality;
             // update ratio directly
             self.ratio = self.latest_quality().ratio();
+            self.probe_ceiling = None;
         }
     }
 
@@ -480,6 +550,7 @@ impl VideoQoS {
 
         let mut adjust_ratio = false;
         let mut reduce_bitrate = false;
+        let mut late = false;
         if let Some(user) = self.users.get_mut(&id) {
             let delay = delay.max(10);
             // The reply closes the outstanding probe, braked or not.
@@ -492,11 +563,11 @@ impl VideoQoS {
             user.delay.add_delay(delay);
             let mut avg_delay = user.delay.avg_delay();
             avg_delay = avg_delay.max(10);
-            // Each viewer adapts from its own target, starts at INIT_FPS and is capped
+            // Each viewer adapts from its own target, starts at init_fps and is capped
             // by its own limit.  The stream follows the slowest viewer in adjust_fps;
             // neither that minimum nor another viewer's limit feeds back into it.
             let user_cap = user.fps_cap();
-            let current_fps = user.delay.fps.unwrap_or(INIT_FPS.min(user_cap));
+            let current_fps = user.delay.fps.unwrap_or(init_fps(user_cap));
             let mut fps = current_fps;
 
             // Adaptive FPS adjustment based on network delay:
@@ -571,6 +642,7 @@ impl VideoQoS {
             adjust_ratio = user.delay.fps.is_none();
             user.delay.fps = Some(fps);
             let base = user.delay.rtt_calculator.get_rtt().unwrap_or_default();
+            late = delay.saturating_sub(base) >= DELAY_THRESHOLD_150MS;
             log::trace!(
                 "qos_trace t={} id={id} delay={delay} base={base} excess={} avg={avg_delay} bad={} good={} braked={braked} fps={fps} ratio={:.3} reduce_bitrate={reduce_bitrate}",
                 hbb_common::get_time(),
@@ -581,6 +653,9 @@ impl VideoQoS {
             );
         }
         self.adjust_fps();
+        if late {
+            self.yield_headroom();
+        }
         // A viewer's first reply is one more trigger of the periodic adjustment and
         // keeps its cooldown: a viewer joining right after a cut must not spend the
         // other viewers' evidence a second time.
@@ -601,7 +676,12 @@ impl VideoQoS {
         let Some(user) = self.users.get_mut(&id) else {
             return;
         };
+        let base = user.delay.rtt_calculator.get_rtt().unwrap_or_default();
+        let overdue = elapsed.saturating_sub(base as u128) >= PROBE_OVERDUE_MS;
         if elapsed <= 2000 {
+            if overdue {
+                self.yield_headroom();
+            }
             return;
         }
         user.delay.stall_ticks = user.delay.stall_ticks.saturating_add(1);
@@ -611,7 +691,7 @@ impl VideoQoS {
         let reference = match user.delay.stall_reference_fps {
             Some(reference) => reference,
             None => {
-                let reference = user.delay.fps.unwrap_or(INIT_FPS.min(user.fps_cap()));
+                let reference = user.delay.fps.unwrap_or(user.init_fps());
                 user.delay.stall_reference_fps = Some(reference);
                 user.delay.on_reduction(reference);
                 reference
@@ -630,6 +710,7 @@ impl VideoQoS {
             hbb_common::get_time()
         );
         self.adjust_fps();
+        self.yield_headroom();
     }
 }
 
@@ -722,6 +803,44 @@ impl VideoQoS {
         self.in_vbr_state() && !self.displays.is_empty() && self.ratio > self.min_ratio() * 1.02
     }
 
+    // Highest ratio the bitrate may climb to; see "ratio adjust" d.
+    fn max_ratio(&mut self) -> f32 {
+        let quality = self.latest_quality();
+        let target = quality.ratio() * MAX_BR_MULTIPLE;
+        if !matches!(quality, Quality::Balanced | Quality::Best) || self.highest_fps() <= FPS {
+            return target;
+        }
+        // A fresh or recovering connection has not shown any spare bandwidth yet.
+        if !self.users.values().all(|u| u.delay.shows_headroom()) {
+            return target;
+        }
+        let mut max = quality.ratio() * HIGH_FPS_BR_MULTIPLE;
+        let bitrate = self.bitrate();
+        if bitrate > 0 {
+            max = max.min(self.ratio * PROBE_MAX_KBPS as f32 / bitrate as f32);
+        }
+        if let Some((ceiling, at)) = self.probe_ceiling {
+            if self.since(at) < PROBE_CEILING_HOLD {
+                max = max.min(ceiling);
+            } else {
+                self.probe_ceiling = None;
+            }
+        }
+        max.max(target)
+    }
+
+    // Bitrate above the preset is opportunistic. One sign of a queue takes it back: losing
+    // it costs little, while waiting for confirmation at that rate multiplies the backlog.
+    // The adjustment cooldown is left alone so a confirmed cut below the preset is not delayed.
+    fn yield_headroom(&mut self) {
+        let preset = self.latest_quality().ratio();
+        if self.in_vbr_state() && self.ratio > preset {
+            self.probe_ceiling = Some((self.ratio * 0.8, self.now()));
+            self.ratio = preset;
+            self.reset_send_counters();
+        }
+    }
+
     // Every ratio adjustment starts a new window for the dynamic screen counters.
     fn reset_send_counters(&mut self) {
         self.displays.values_mut().for_each(|d| d.send_counter = 0);
@@ -763,7 +882,8 @@ impl VideoQoS {
         };
 
         let min = self.min_ratio();
-        let max = target_ratio * MAX_BR_MULTIPLE;
+        let max = self.max_ratio();
+        let probing = max > target_ratio;
 
         let mut v = current_ratio;
 
@@ -786,7 +906,9 @@ impl VideoQoS {
 
         // Limit quality increase rate for better stability
         if let Some(ratio_add_150kbps) = ratio_add_150kbps {
+            // With headroom and a clean path the 15% step is already the limit.
             if v > ratio_add_150kbps
+                && !(probing && max_delay < 50)
                 && ratio_add_150kbps > current_ratio
                 && current_ratio >= BR_SPEED
             {
@@ -821,17 +943,23 @@ impl VideoQoS {
         let mut fps = self
             .users
             .iter()
-            .map(|u| u.1.delay.fps.unwrap_or(INIT_FPS))
+            .map(|u| u.1.delay.fps.unwrap_or(u.1.init_fps()))
             .min()
             .unwrap_or(INIT_FPS);
 
-        // Every viewer inside its first second keeps the stream at INIT_FPS to
+        // Every viewer inside its first second keeps the stream at its initial rate to
         // ensure stability; each viewer carries its own start-up clock.
-        if self.users.values().any(|u| {
-            u.joined_at
-                .is_some_and(|joined| self.since(joined).as_secs() < 1)
-        }) {
-            fps = fps.min(INIT_FPS);
+        if let Some(init) = self
+            .users
+            .values()
+            .filter(|u| {
+                u.joined_at
+                    .is_some_and(|joined| self.since(joined).as_secs() < 1)
+            })
+            .map(|u| u.init_fps())
+            .min()
+        {
+            fps = fps.min(init);
         }
 
         // Ensure fps stays within valid range
@@ -971,6 +1099,7 @@ mod tests {
 
     mod adaptation;
     mod baseline;
+    mod high_fps;
     mod jitter;
     mod recovery;
     mod sim;

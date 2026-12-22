@@ -497,13 +497,24 @@ impl<T: InvokeUiSession> Session<T> {
         if let Some(msg) = msg {
             self.send(Data::Message(msg));
         }
-        if value != "custom" {
-            let custom_fps = *self.lc.read().unwrap().custom_fps.lock().unwrap();
-            if custom_fps.unwrap_or(30) != 30 {
-                // non custom quality use 30 fps
-                let msg = self.lc.write().unwrap().set_custom_fps(30, false);
-                self.send(Data::Message(msg));
+        self.sync_preset_fps();
+    }
+
+    /// Non custom quality uses the preset frame rate, which depends on the peer's encoders.
+    pub(crate) fn sync_preset_fps(&self) {
+        let (preset, current) = {
+            let lc = self.lc.read().unwrap();
+            if !lc.conn_type.eq(&ConnType::DEFAULT_CONN) || lc.image_quality == "custom" {
+                return;
             }
+            let current = *lc.custom_fps.lock().unwrap();
+            (lc.preset_fps(), current)
+        };
+        if current.unwrap_or(crate::client::openbitfun_session::STOCK_FPS as usize)
+            != preset as usize
+        {
+            let msg = self.lc.write().unwrap().set_custom_fps(preset, false);
+            self.send(Data::Message(msg));
         }
     }
 
@@ -1877,6 +1888,8 @@ impl<T: InvokeUiSession> Interface for Session<T> {
         *self.last_audit_note.lock().unwrap() = String::new();
         // Save recent peers, then push event to flutter. So flutter can refresh peer page.
         self.lc.write().unwrap().handle_peer_info(&pi);
+        // The peer's encoders are known only now; software encoding stays at the stock rate.
+        self.sync_preset_fps();
         self.set_peer_info(&pi);
         if self.is_file_transfer() {
             self.close_success();

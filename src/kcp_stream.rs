@@ -25,6 +25,12 @@ pub struct KcpStream {
 /// outer-fragmentation-free payload budget.
 pub const OPENBITFUN_KCP_MTU: i32 = 1152;
 
+/// KCP send window for OpenBitFun Link tunnels, in segments. The writer blocks at twice this
+/// many unacknowledged segments, so it bounds stale video queued behind a congested link to
+/// about 0.6 MB (2.3 MB with the 1024 default), and it keeps a full window plus FEC repairs
+/// inside Link's 512-packet queues. Still allows about 23 Mbps at 100 ms RTT.
+pub const OPENBITFUN_KCP_SEND_WINDOW: i32 = 256;
+
 /// In-flight demuxed KCP accept handle sharing a single UDP listener socket.
 pub struct DemuxedKcpAccept {
     endpoint: Option<KcpEndpoint>,
@@ -84,6 +90,7 @@ impl KcpStream {
                 let mut config = kcp_sys::ffi_safe::KcpConfig::new_turbo(conv);
                 if let Some(mtu) = mtu {
                     config.mtu = Some(mtu);
+                    config.sndwnd = Some(OPENBITFUN_KCP_SEND_WINDOW);
                 }
                 if enable_cc {
                     config.nc = Some(0);

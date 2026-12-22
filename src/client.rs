@@ -105,6 +105,7 @@ mod audio_state_tests;
 pub mod file_trait;
 pub mod helper;
 pub mod io_loop;
+pub mod openbitfun_session;
 pub mod screenshot;
 
 pub const MILLI1: Duration = Duration::from_millis(1);
@@ -2910,6 +2911,7 @@ pub struct LoginConfigHandler {
     pub save_ab_password_to_recent: bool, // true: connected with ab password
     pub other_server: Option<(String, String, String)>,
     pub custom_fps: Arc<Mutex<Option<usize>>>,
+    session_overrides: openbitfun_session::SessionOverrides,
     pub adapter_luid: Option<i64>,
     pub mark_unsupported: Vec<CodecFormat>,
     pub selected_windows_session_id: Option<u32>,
@@ -2994,8 +2996,10 @@ impl LoginConfigHandler {
         if !login_method.is_empty() && !self.set_login_method(login_method) {
             log::warn!("Failed to initialize login method: {}", login_method);
         }
-        let config = self.load_config();
+        let mut config = self.load_config();
         self.remember = !config.password.is_empty();
+        self.session_overrides = openbitfun_session::SessionOverrides::from_env();
+        self.session_overrides.apply(&mut config);
         self.config = config;
 
         let conn_token = conn_token
@@ -3096,8 +3100,9 @@ impl LoginConfigHandler {
     /// # Arguments
     ///
     /// * `config` - [`PeerConfig`] to save.
-    pub fn save_config(&mut self, config: PeerConfig) {
+    pub fn save_config(&mut self, mut config: PeerConfig) {
         config.store(&self.id);
+        self.session_overrides.apply(&mut config);
         self.config = config;
     }
 
@@ -3111,6 +3116,9 @@ impl LoginConfigHandler {
         let mut config = self.load_config();
         if v == self.get_option(&k) {
             return;
+        }
+        if k == keys::OPTION_CODEC_PREFERENCE {
+            self.session_overrides.codec = None;
         }
         config.options.insert(k, v);
         self.save_config(config);
@@ -3364,11 +3372,11 @@ impl LoginConfigHandler {
                 .map(|o| !o.is_empty())
                 .unwrap_or(false);
             if is_set {
-                self.config.options.remove(&name);
+                config.options.remove(&name);
             } else {
-                self.config.options.insert(name, "Y".to_owned());
+                config.options.insert(name, "Y".to_owned());
             }
-            self.config.store(&self.id);
+            self.save_config(config);
             return None;
         }
 
@@ -3442,6 +3450,13 @@ impl LoginConfigHandler {
                 *self.custom_fps.lock().unwrap() = Some(custom_fps as _);
             }
         }
+        if q != "custom" {
+            let fps = self.preset_fps();
+            if fps != openbitfun_session::STOCK_FPS {
+                msg.custom_fps = fps;
+                *self.custom_fps.lock().unwrap() = Some(fps as _);
+            }
+        }
         let view_only = self.get_toggle_option("view-only");
         if view_only {
             msg.disable_keyboard = BoolOption::Yes.into();
@@ -3475,12 +3490,16 @@ impl LoginConfigHandler {
     }
 
     pub fn get_supported_decoding(&self) -> SupportedDecoding {
-        Decoder::supported_decodings(
+        let mut decoding = Decoder::supported_decodings(
             Some(&self.id),
             use_texture_render(),
             self.adapter_luid,
             &self.mark_unsupported,
-        )
+        );
+        if let Some(prefer) = self.session_overrides.prefer_codec() {
+            decoding.prefer = prefer.into();
+        }
+        decoding
     }
 
     /// Parse the image quality option.
@@ -3588,6 +3607,7 @@ impl LoginConfigHandler {
         let mut msg_out = Message::new();
         msg_out.set_misc(misc);
         let mut config = self.load_config();
+        self.session_overrides.image_quality = None;
         config.image_quality = "custom".to_owned();
         config.custom_image_quality = vec![image_quality as _];
         self.save_config(config);
@@ -3612,6 +3632,7 @@ impl LoginConfigHandler {
             res = Some(msg_out);
         }
         let mut config = self.load_config();
+        self.session_overrides.image_quality = None;
         config.image_quality = value;
         self.save_config(config);
         res
@@ -3621,6 +3642,14 @@ impl LoginConfigHandler {
         let mut config = self.load_config();
         config.trackpad_speed = speed;
         self.save_config(config);
+    }
+
+    /// Frame rate to request when the image quality is a preset rather than "custom".
+    pub fn preset_fps(&self) -> i32 {
+        let hardware_encoder = self.peer_info.as_ref().map(|_| {
+            self.supported_encoding.h264 || self.supported_encoding.h265
+        });
+        openbitfun_session::preset_fps(hardware_encoder)
     }
 
     /// Create a [`Message`] for saving custom fps.
@@ -3937,12 +3966,7 @@ impl LoginConfigHandler {
     }
 
     pub fn update_supported_decodings(&self) -> Message {
-        let decoding = scrap::codec::Decoder::supported_decodings(
-            Some(&self.id),
-            use_texture_render(),
-            self.adapter_luid,
-            &self.mark_unsupported,
-        );
+        let decoding = self.get_supported_decoding();
         let mut misc = Misc::new();
         misc.set_option(OptionMessage {
             supported_decoding: hbb_common::protobuf::MessageField::some(decoding),

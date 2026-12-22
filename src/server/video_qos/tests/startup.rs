@@ -33,13 +33,18 @@ fn clean_startup_reaches_the_cap_without_waiting_for_slow_growth() {
                     let fps = qos.fps();
                     assert!(fps <= cap);
                     if n == 1 {
-                        assert!(fps <= INIT_FPS.min(cap), "keep the first-second guard");
+                        assert!(fps <= init_fps(cap), "keep the first-second guard");
                     }
                     trace.push(fps);
                 }
                 println!("| {cap} | {base} | {abr} | {budget} | {trace:?} |");
                 assert_eq!(qos.fps(), cap, "base={base} ABR={abr}: {trace:?}");
-                assert_eq!(qos.ratio(), Quality::Balanced.ratio());
+                if cap <= FPS || !abr {
+                    assert_eq!(qos.ratio(), Quality::Balanced.ratio());
+                } else {
+                    // Spare bandwidth may already raise the bitrate, never lower it.
+                    assert!(qos.ratio() >= Quality::Balanced.ratio());
+                }
             }
         }
     }

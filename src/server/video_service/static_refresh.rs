@@ -72,6 +72,7 @@ pub(super) struct StaticRefresh<'a> {
     source: VideoSource,
     codec_format: CodecFormat,
     hardware_backend: HardwareBackend,
+    repeat_scale: usize,
     sp: &'a GenericService,
     recorder: &'a Arc<Mutex<Option<Recorder>>>,
     display_idx: usize,
@@ -121,10 +122,20 @@ impl<'a> StaticRefresh<'a> {
             },
             _ => HardwareBackend::Other,
         };
+        // The repeat budgets were measured with encoders configured for 30 fps. A higher
+        // configured rate leaves proportionally fewer bits for every repeated frame.
+        let encoder_fps = match encoder_config {
+            #[cfg(feature = "hwcodec")]
+            EncoderCfg::HWRAM(config) => config.fps,
+            #[cfg(feature = "vram")]
+            EncoderCfg::VRAM(config) => config.fps,
+            _ => MAX_REPEAT_FPS,
+        };
         Self {
             source,
             codec_format,
             hardware_backend,
+            repeat_scale: encoder_fps.div_ceil(MAX_REPEAT_FPS).max(1) as usize,
             sp,
             recorder,
             display_idx,
@@ -189,11 +200,10 @@ impl<'a> StaticRefresh<'a> {
         frame_controller: &mut VideoFrameController,
     ) -> ResultType<()> {
         let spf = spf.max(Duration::from_secs(1) / MAX_REPEAT_FPS);
-        self.repeat_output_limit = self.repeat_output_limit.max(max_repeat_frames(
-            self.codec_format,
-            quality,
-            self.hardware_backend,
-        ));
+        self.repeat_output_limit = self.repeat_output_limit.max(
+            max_repeat_frames(self.codec_format, quality, self.hardware_backend)
+                * self.repeat_scale,
+        );
         if !self.source.is_monitor()
             || self.codec_format == CodecFormat::AV1
             || !self.source_ready
@@ -749,6 +759,7 @@ mod tests {
                 width: 1920,
                 height: 1080,
                 quality: BR_BALANCED,
+                fps: MAX_REPEAT_FPS,
                 keyframe_interval: None,
             });
             let codec_format = if name.starts_with("hevc_") {
@@ -789,6 +800,7 @@ mod tests {
                 width: 1920,
                 height: 1080,
                 quality: BR_BALANCED,
+                fps: MAX_REPEAT_FPS,
                 keyframe_interval: None,
                 feature: serde_json::from_value(serde_json::json!({
                     "driver": "FFMPEG",

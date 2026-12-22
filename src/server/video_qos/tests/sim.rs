@@ -86,6 +86,18 @@ pub struct Link {
     pub stall_mean_interval_s: f64,
     /// Uniform stall duration range in milliseconds.
     pub stall_ms: (f64, f64),
+    /// Unacknowledged bits the transport accepts before its writer blocks.  The video
+    /// loop waits for the connection to take a frame, so no frame is produced meanwhile.
+    pub send_window_bits: Option<f64>,
+}
+
+/// The KCP profile of OpenBitFun sessions: the writer blocks at twice the send window.
+fn openbitfun_window(link: Link) -> Link {
+    use crate::kcp_stream::{OPENBITFUN_KCP_MTU, OPENBITFUN_KCP_SEND_WINDOW};
+    Link {
+        send_window_bits: Some((2 * OPENBITFUN_KCP_SEND_WINDOW * OPENBITFUN_KCP_MTU * 8) as f64),
+        ..link
+    }
 }
 
 impl Link {
@@ -183,9 +195,8 @@ pub enum EncoderModel {
     /// VP8, VP9 and AV1 run CBR against millisecond timestamps: fewer frames per
     /// second means bigger frames, the bitrate stays.  Only the ratio moves bytes.
     Cbr,
-    /// Hardware encoders configured for a fixed 30 fps rate-control assumption:
-    /// every frame carries a thirtieth of the bitrate, so fewer frames mean fewer
-    /// bytes.  Actual hardware behaviour is backend dependent (Android's MediaCodec
+    /// Hardware encoders configured for a fixed frame rate: every frame carries
+    /// that share of the bitrate, so fewer frames mean fewer bytes.  Actual hardware behaviour is backend dependent (Android's MediaCodec
     /// path runs VBR).
     FixedRate,
 }
@@ -205,8 +216,8 @@ pub struct Scenario {
 
 /// Bitrate at ratio 1.0; balanced quality (0.67) then encodes at about 4 Mbps.
 const BASE_KBPS: f64 = 6000.0;
-/// The frame rate hardware encoders are configured for.
-const ENCODER_CONFIGURED_FPS: f64 = 30.0;
+/// Changed regions of a static screen are sized as a share of a 30 fps frame.
+const OFFICE_REFERENCE_FPS: f64 = 30.0;
 /// Log-normal spread of frame sizes around their budget.
 const FRAME_SIZE_SIGMA: f64 = 0.35;
 const TICK_MS: u32 = 10;
@@ -230,14 +241,18 @@ struct Encoder {
 const SCENE_INTERVAL_MS: u32 = 5_000;
 
 impl Encoder {
-    fn frame_bits(&mut self, now_ms: u32, bitrate_kbps: f64, produce_rate: f64) -> f64 {
+    fn frame_bits(
+        &mut self,
+        now_ms: u32,
+        bitrate_kbps: f64,
+        produce_rate: f64,
+        configured_fps: f64,
+    ) -> f64 {
         let target = match (self.content, self.model) {
             // A changed region of a static screen is small whatever the rate control does.
-            (Content::Office, _) => bitrate_kbps * 1000.0 / ENCODER_CONFIGURED_FPS * 0.3,
+            (Content::Office, _) => bitrate_kbps * 1000.0 / OFFICE_REFERENCE_FPS * 0.3,
             (Content::Video, EncoderModel::Cbr) => bitrate_kbps * 1000.0 / produce_rate,
-            (Content::Video, EncoderModel::FixedRate) => {
-                bitrate_kbps * 1000.0 / ENCODER_CONFIGURED_FPS
-            }
+            (Content::Video, EncoderModel::FixedRate) => bitrate_kbps * 1000.0 / configured_fps,
         };
         // Mean one: the spread must not change the offered load.
         let noise = self.rng.log_normal(1.0, FRAME_SIZE_SIGMA)
@@ -371,6 +386,7 @@ pub fn run(sc: &Scenario) -> Report {
         // The video loop reports the bitrate as soon as it applies a new ratio.
         let fps = qos.fps();
         let ratio = qos.ratio();
+        let configured_fps = qos.encoder_fps() as f64;
         let bitrate_kbps = BASE_KBPS * ratio as f64;
         qos.store_bitrate(bitrate_kbps as u32);
         let produce_rate = match sc.content {
@@ -380,11 +396,18 @@ pub fn run(sc: &Scenario) -> Report {
         encode_phase += produce_rate * TICK_MS as f64 / 1000.0;
         while encode_phase >= 1.0 {
             encode_phase -= 1.0;
+            if sc
+                .link
+                .send_window_bits
+                .is_some_and(|window| queued_bits >= window)
+            {
+                continue;
+            }
             encoded_this_second += 1;
             if now >= WARM_UP_MS {
                 produced += 1;
             }
-            let bits = encoder.frame_bits(now, bitrate_kbps, produce_rate);
+            let bits = encoder.frame_bits(now, bitrate_kbps, produce_rate, configured_fps);
             queue.push_back(Packet {
                 bits,
                 enqueued_ms: now,
@@ -580,6 +603,7 @@ fn clean_link(capacity_kbps: f64) -> Link {
         loss_per_s: 0.0,
         stall_mean_interval_s: 0.0,
         stall_ms: (0.0, 0.0),
+        send_window_bits: None,
     }
 }
 
@@ -596,6 +620,7 @@ fn home_wifi_link() -> Link {
         loss_per_s: 0.2,
         stall_mean_interval_s: 20.0,
         stall_ms: (300.0, 2500.0),
+        send_window_bits: None,
     }
 }
 
@@ -609,6 +634,7 @@ fn intercontinental_link() -> Link {
         loss_per_s: 0.05,
         stall_mean_interval_s: 0.0,
         stall_ms: (0.0, 0.0),
+        send_window_bits: None,
     }
 }
 
@@ -630,6 +656,7 @@ fn mobile_link() -> Link {
         loss_per_s: 0.02,
         stall_mean_interval_s: 0.0,
         stall_ms: (0.0, 0.0),
+        send_window_bits: None,
     }
 }
 
@@ -686,6 +713,30 @@ pub fn scenarios() -> Vec<Scenario> {
             FixedRate,
         ),
         base("bandwidth_halved_no_abr_30", 30, halved_link(), false, Cbr),
+        base(
+            "bandwidth_halved_60",
+            60,
+            openbitfun_window(halved_link()),
+            true,
+            Cbr,
+        ),
+        base(
+            "bandwidth_halved_fixed_rate_60",
+            60,
+            openbitfun_window(halved_link()),
+            true,
+            FixedRate,
+        ),
+        // Between the preset (4 Mbps) and the probing limit: probing has to find the
+        // capacity without living in the queue it creates.
+        base("probing_7m_60", 60, clean_link(7_000.0), true, Cbr),
+        base(
+            "probing_7m_fixed_rate_60",
+            60,
+            clean_link(7_000.0),
+            true,
+            FixedRate,
+        ),
         base("mobile_bufferbloat_30", 30, mobile_link(), true, Cbr),
     ]
 }
@@ -821,8 +872,8 @@ pub fn bound_violations(s: &Summary) -> Vec<&'static str> {
         // confirmed cut, so a few seconds of queue are inherent there.  Without
         // ABR nothing drains a CBR queue at all, so that combination is reported
         // but not asserted.
-        "bandwidth_halved_30" => Some((3000, 40.0)),
-        "bandwidth_halved_fixed_rate_30" => Some((2000, 10.0)),
+        "bandwidth_halved_30" | "bandwidth_halved_60" => Some((3000, 40.0)),
+        "bandwidth_halved_fixed_rate_30" | "bandwidth_halved_fixed_rate_60" => Some((2000, 10.0)),
         "bandwidth_halved_fixed_rate_no_abr_30" => Some((3000, 30.0)),
         _ => None,
     } {
@@ -836,6 +887,16 @@ pub fn bound_violations(s: &Summary) -> Vec<&'static str> {
             s.recovery_worst_ms.is_some_and(|ms| ms <= 20_000),
             "sustained recovery over 20 s",
         );
+    } else if name.starts_with("probing_7m") {
+        // Looking for spare bandwidth may cost a short excursion a minute, not the
+        // frame rate and not a standing queue.
+        check(
+            s.mean_target_median >= 0.9 * limit,
+            "median target below 90%",
+        );
+        check(s.below_half_p90 <= 5.0, "below half the limit over 5%");
+        check(s.queue_p95_p90 < 500, "queue p95 p90 over 500 ms");
+        check(s.frame_age_p95_p90 < 500, "frame age p95 p90 over 500 ms");
     } else if name == "mobile_bufferbloat_30" {
         check(s.queue_p95_p90 < 2000, "queue p95 p90 over 2 s");
         check(s.frame_age_p95_p90 < 2000, "frame age p95 p90 over 2 s");

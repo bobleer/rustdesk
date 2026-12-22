@@ -844,6 +844,11 @@ fn init_openbitfun_flutter_session() {
             config::keys::OPTION_VIEW_STYLE.to_string(),
             "adaptive".to_string(),
         );
+        // Starting point of the in-window "Custom" quality for peers without their own value.
+        defaults.insert(
+            config::keys::OPTION_CUSTOM_FPS.to_string(),
+            "60".to_string(),
+        );
     }
     if let Ok(theme) = std::env::var("OPENBITFUN_RUSTDESK_THEME") {
         let normalized = match theme.trim().to_ascii_lowercase().as_str() {

@@ -193,6 +193,7 @@ fn all_cross_platform_codecs_encode_and_decode_frames() {
                         width: w,
                         height: h,
                         quality: 0.75,
+                        fps: 60,
                         keyframe_interval: None,
                     }),
                     false,
