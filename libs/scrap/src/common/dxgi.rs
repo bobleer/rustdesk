@@ -152,7 +152,7 @@ impl Display {
 
         // Return gdi displays if dxgi is not supported
         if displays_dxgi.is_empty() {
-            println!("Display got from gdi");
+            hbb_common::log::debug!("Display got from gdi");
             return Ok(displays_gdi);
         }
 
