@@ -11,8 +11,13 @@ use hbb_common::config::{keys, PeerConfig};
 pub const STOCK_FPS: i32 = 30;
 const DEFAULT_FPS: i32 = 60;
 
+/// `true` in the native session window OpenBitFun opened.
+pub fn is_active() -> bool {
+    std::env::var("OPENBITFUN_RUSTDESK_SESSION").ok().as_deref() == Some("1")
+}
+
 fn var(name: &str) -> Option<String> {
-    if std::env::var("OPENBITFUN_RUSTDESK_SESSION").ok().as_deref() != Some("1") {
+    if !is_active() {
         return None;
     }
     Some(

@@ -16,7 +16,7 @@ use hbb_common::{
     tokio::{
         self,
         io::{AsyncReadExt, AsyncWriteExt},
-        net::{TcpListener, TcpStream},
+        net::{TcpListener, TcpStream, UdpSocket},
         sync::watch,
     },
 };
@@ -24,7 +24,7 @@ use tokio_tungstenite::{connect_async, tungstenite::Message as WsMessage};
 use serde_json::json;
 
 use crate::openbitfun_bridge::{
-    host::{init_isolated_config, TempDirGuard},
+    host::{init_isolated_config, reset_unknown_connection, TempDirGuard},
     probe::supported_codecs,
     protocol::{CodecKind, ViewerStart, PROTOCOL},
     viewer_bridge,
@@ -692,4 +692,68 @@ fn mouse_and_cursor_coordinates_match_rustdesk_protocol_across_scales() {
 fn secure_attention_request_matches_the_service_contract() {
     let line = serde_json::to_string(&crate::openbitfun_bridge::protocol::Event::SecureAttention);
     assert_eq!(line.unwrap(), r#"{"type":"secureAttention"}"#);
+}
+
+/// A viewer connected to a host that was replaced must notice right away. Without the
+/// reset it only gives up after seconds of silence.
+#[tokio::test]
+async fn a_replaced_host_resets_the_viewers_old_connection() {
+    use crate::kcp_stream::{KcpStream, OPENBITFUN_KCP_MTU};
+    use hbb_common::bytes::BytesMut;
+    use std::sync::Arc;
+
+    let host = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let viewer = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    viewer.connect(host.local_addr().unwrap()).await.unwrap();
+    let connecting = tokio::spawn(KcpStream::connect_with_mtu(
+        viewer,
+        Duration::from_secs(5),
+        Some(OPENBITFUN_KCP_MTU),
+    ));
+
+    let mut buf = [0u8; 2048];
+    let (size, from) = host.recv_from(&mut buf).await.unwrap();
+    assert!(
+        reset_unknown_connection(&buf[..size]).is_none(),
+        "a new connection is not refused"
+    );
+    let (input, pending) = KcpStream::prepare_demuxed_accept(
+        host.clone(),
+        from,
+        BytesMut::from(&buf[..size]),
+        Some(OPENBITFUN_KCP_MTU),
+    )
+    .await
+    .unwrap();
+    let accepting = tokio::spawn(pending.finish(Duration::from_secs(5)));
+    let (_guard, mut stream) = loop {
+        if connecting.is_finished() && accepting.is_finished() {
+            break connecting.await.unwrap().unwrap();
+        }
+        if let Ok(Ok((size, _))) =
+            tokio::time::timeout(Duration::from_millis(20), host.recv_from(&mut buf)).await
+        {
+            let _ = input.send(BytesMut::from(&buf[..size]).into()).await;
+        }
+    };
+    // The first host is gone. The next one knows nothing of this connection.
+    drop((accepting, input));
+
+    let answering = tokio::spawn(async move {
+        let mut buf = [0u8; 2048];
+        loop {
+            let (size, from) = host.recv_from(&mut buf).await.unwrap();
+            if let Some(reset) = reset_unknown_connection(&buf[..size]) {
+                assert!(
+                    reset_unknown_connection(&reset.clone().inner()).is_none(),
+                    "two hosts must never reset each other in turn"
+                );
+                host.send_to(&reset.inner(), from).await.unwrap();
+            }
+        }
+    });
+    let ended = tokio::time::timeout(Duration::from_secs(5), stream.next()).await;
+    assert!(ended.expect("the viewer still waits").is_none());
+    answering.abort();
+    assert!(reset_unknown_connection(&[0; 4]).is_none());
 }

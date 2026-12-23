@@ -124,6 +124,16 @@ impl ParsedPeerInfo {
     }
 }
 
+/// Whether a stream that ended belongs to a host OpenBitFun replaced, so that the
+/// session reconnects without a dialog. A stream that ends right after it opened was
+/// refused. It keeps the dialog, whose retries slow down.
+fn host_replaced(kcp: bool, connected_for: Duration) -> bool {
+    cfg!(feature = "flutter")
+        && kcp
+        && crate::client::openbitfun_session::is_active()
+        && connected_for >= Duration::from_secs(2)
+}
+
 impl<T: InvokeUiSession> Remote<T> {
     pub fn new(
         handler: Session<T>,
@@ -287,6 +297,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 let mut fps_instant = Instant::now();
 
                 let _keep_it = client::hc_connection(feedback, rendezvous_server, token).await;
+                let connected_at = Instant::now();
                 let mut last_recv_time = Instant::now();
                 let mut webrtc_suspect_since: Option<Instant> = None;
                 let mut last_rx_progress = peer.rx_progress();
@@ -317,6 +328,11 @@ impl<T: InvokeUiSession> Remote<T> {
                                 if self.handler.is_restarting_remote_device() {
                                     log::info!("Restart remote device");
                                     self.handler.msgbox("restarting", "Restarting remote device", "Connection in progress. Please wait.", "");
+                                } else if host_replaced(kcp.is_some(), connected_at.elapsed()) {
+                                    // Windows moved the user to another session and the host
+                                    // followed, for example after signing in.
+                                    log::info!("The host was replaced, reconnecting");
+                                    self.handler.msgbox("restarting-show", "Connecting...", "Connection in progress. Please wait.", "");
                                 } else {
                                     log::info!("Reset by the peer");
                                     self.handler.msgbox("error", "Connection Error", "Reset by the peer", "");

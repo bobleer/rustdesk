@@ -223,6 +223,9 @@ pub async fn run_host(start: Start, mut shutdown: watch::Receiver<bool>) -> Resu
             }
 
             if !is_syn {
+                if let Some(reset) = reset_unknown_connection(&raw) {
+                    let _ = rd_udp.send_to(&reset.inner(), peer_addr).await;
+                }
                 continue;
             }
 
@@ -343,6 +346,30 @@ pub async fn run_host(start: Start, mut shutdown: watch::Receiver<bool>) -> Resu
     crate::server::input_service::fix_key_down_timeout(true);
     let _ = Arc::strong_count(&server);
     Ok(())
+}
+
+/// Answer to a packet of a connection this host does not have.
+///
+/// OpenBitFun's service replaces the host when Windows moves the user to another
+/// session. The reset lets the viewer reconnect at once instead of waiting until it
+/// takes the silent connection for lost.
+pub(crate) fn reset_unknown_connection(datagram: &[u8]) -> Option<KcpPacket> {
+    if datagram.len() < std::mem::size_of::<KcpPacketHeader>() {
+        return None;
+    }
+    let received: KcpPacket = BytesMut::from(datagram).into();
+    let header = received.header();
+    if header.is_syn() || header.is_rst() {
+        return None;
+    }
+    let mut reset = KcpPacket::new(0);
+    reset
+        .mut_header()
+        .set_conv(header.conv())
+        .set_src_session_id(header.src_session_id())
+        .set_dst_session_id(header.dst_session_id())
+        .set_rst(true);
+    Some(reset)
 }
 
 pub struct TempDirGuard(pub std::path::PathBuf);

@@ -7,6 +7,9 @@
 //! token: this companion is RustDesk's connection manager without a window, and
 //! speaks its unmodified `_cm` protocol.
 //!
+//! Nobody is signed in on a sign-in screen. The host then serves picture and input
+//! only, and the companion starts once somebody has signed in.
+//!
 //! The companion lives in a kill-on-close job owned by the host. It can never
 //! outlive the session, even when the host crashes.
 
@@ -140,6 +143,12 @@ mod windows_impl {
         ACTIVE
             .set(args)
             .map_err(|_| anyhow!("user agent already selected"))?;
+        // `start_ipc` waits for the sign-in before it asks for the companion. Until
+        // then nothing may do its work instead: this process is SYSTEM.
+        if crate::platform::is_prelogin() {
+            log::info!("Nobody is signed in; the companion process starts later");
+            return Ok(());
+        }
         ensure_running()
     }
 
