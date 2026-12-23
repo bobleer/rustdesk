@@ -753,7 +753,8 @@ async fn a_replaced_host_resets_the_viewers_old_connection() {
         }
     });
     let ended = tokio::time::timeout(Duration::from_secs(5), stream.next()).await;
-    assert!(ended.expect("the viewer still waits").is_none());
+    let ended = ended.expect("the viewer still waits");
+    assert!(!matches!(ended, Some(Ok(_))), "{ended:?}");
     answering.abort();
     assert!(reset_unknown_connection(&[0; 4]).is_none());
 }

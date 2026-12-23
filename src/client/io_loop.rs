@@ -306,6 +306,17 @@ impl<T: InvokeUiSession> Remote<T> {
                 loop {
                     tokio::select! {
                         res = peer.next() => {
+                            // A KCP stream reports its end as an error.
+                            if !matches!(res, Some(Ok(_)))
+                                && !self.handler.is_restarting_remote_device()
+                                && host_replaced(kcp.is_some(), connected_at.elapsed())
+                            {
+                                // Windows moved the user to another session and the host
+                                // followed, for example after signing in.
+                                log::info!("The host was replaced, reconnecting");
+                                self.handler.msgbox("restarting-show", "Connecting...", "Connection in progress. Please wait.", "");
+                                break;
+                            }
                             if let Some(res) = res {
                                 match res {
                                     Err(err) => {
@@ -328,11 +339,6 @@ impl<T: InvokeUiSession> Remote<T> {
                                 if self.handler.is_restarting_remote_device() {
                                     log::info!("Restart remote device");
                                     self.handler.msgbox("restarting", "Restarting remote device", "Connection in progress. Please wait.", "");
-                                } else if host_replaced(kcp.is_some(), connected_at.elapsed()) {
-                                    // Windows moved the user to another session and the host
-                                    // followed, for example after signing in.
-                                    log::info!("The host was replaced, reconnecting");
-                                    self.handler.msgbox("restarting-show", "Connecting...", "Connection in progress. Please wait.", "");
                                 } else {
                                     log::info!("Reset by the peer");
                                     self.handler.msgbox("error", "Connection Error", "Reset by the peer", "");
