@@ -2932,6 +2932,16 @@ impl Deref for LoginConfigHandler {
 }
 
 impl LoginConfigHandler {
+    fn password_for_hash(&mut self, preset: &str, salt: &str, openbitfun: bool) -> Vec<u8> {
+        // After Windows sign-in OpenBitFun can replace the host. The session
+        // token survives, but the cached password was derived with the old salt.
+        if !preset.is_empty() && (self.password.is_empty() || openbitfun) {
+            self.password_source = Default::default();
+            return config::compute_permanent_password_h1(preset, salt).to_vec();
+        }
+        self.password.clone()
+    }
+
     pub(crate) fn set_hash(&mut self, hash: Hash) {
         self.hash = hash;
     }
@@ -4779,19 +4789,11 @@ pub async fn handle_hash(
             return false;
         }
     }
-    // last password
-    let mut password = lc.read().unwrap().password.clone();
-    // preset password
-    if password.is_empty() {
-        if !password_preset.is_empty() {
-            let mut hasher = Sha256::new();
-            hasher.update(password_preset);
-            hasher.update(&hash.salt);
-            let res = hasher.finalize();
-            password = res[..].into();
-            lc.write().unwrap().password_source = Default::default();
-        }
-    }
+    let mut password = lc.write().unwrap().password_for_hash(
+        password_preset,
+        &hash.salt,
+        openbitfun_session::is_active(),
+    );
     // shared password
     // Currently it's used only when click shared ab peer card
     let shared_password = lc.write().unwrap().shared_password.take();
@@ -5887,6 +5889,27 @@ mod trusted_devices_tests;
 #[cfg(test)]
 mod auto_login_tests {
     use super::*;
+
+    #[test]
+    fn openbitfun_reconnect_uses_the_replacement_hosts_salt() {
+        let token = "test session token";
+        let mut login = LoginConfigHandler::default();
+        login.password = login.password_for_hash(token, "sign-in", true);
+        let fresh = config::compute_permanent_password_h1(token, "desktop");
+
+        assert_ne!(login.password, fresh);
+        assert_eq!(login.password_for_hash(token, "desktop", true), fresh);
+        assert_eq!(
+            login.password_for_hash(token, "sign-in", true),
+            login.password
+        );
+        // Stock RustDesk and connections without a preset still prefer the last password.
+        assert_eq!(
+            login.password_for_hash(token, "desktop", false),
+            login.password
+        );
+        assert_eq!(login.password_for_hash("", "desktop", true), login.password);
+    }
 
     #[test]
     fn hidden_os_password_skips_auto_login_with_a_saved_password() {
