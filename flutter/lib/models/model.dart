@@ -39,6 +39,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:vector_math/vector_math.dart' show Vector2;
 
 import '../common.dart';
+import '../main.dart' show kOpenBitFunSession;
 import '../utils/image.dart' as img;
 import '../common/widgets/dialog.dart';
 import 'input_model.dart';
@@ -133,6 +134,10 @@ class FfiModel with ChangeNotifier {
   Timer? waitForImageTimer;
   RxBool waitForFirstImage = true.obs;
   bool isRefreshing = false;
+  int _firstImageReconnects = 0;
+
+  bool get _openBitFunDesktop =>
+      kOpenBitFunSession && parent.target?.connType == ConnType.defaultConn;
 
   Timer? timerScreenshot;
 
@@ -261,6 +266,7 @@ class FfiModel with ChangeNotifier {
     resetRestartReconnectState();
     clearPermissions();
     waitForImageTimer?.cancel();
+    _firstImageReconnects = 0;
     timerScreenshot?.cancel();
   }
 
@@ -1190,6 +1196,10 @@ class FfiModel with ChangeNotifier {
     }
 
     if (waitForFirstImage.isFalse) return;
+    if (_openBitFunDesktop && !isRefreshing) {
+      showOpenBitFunWaitingForImage();
+      return;
+    }
     // A second show under the same tag would orphan the first overlay: no dismiss can reach it.
     clearWaitingForImage(dialogManager, sessionId);
     dialogManager.show(
@@ -1207,6 +1217,75 @@ class FfiModel with ChangeNotifier {
       if (waitForFirstImage.isTrue && !isRefreshing) {
         bind.sessionInputOsPassword(sessionId: sessionId, value: '');
       }
+    });
+    bind.sessionOnWaitingForImageDialogShow(sessionId: sessionId);
+  }
+
+  void showOpenBitFunWaitingForImage() {
+    final ffi = parent.target;
+    if (ffi == null || ffi.closed || waitForFirstImage.isFalse) return;
+    final dialogs = ffi.dialogManager;
+    final tag = '$sessionId-waiting-for-image';
+    if (dialogs.existing(tag)) return;
+    waitForImageDialogShow.value = true;
+    final timedOut = false.obs;
+
+    // KCP can keep carrying heartbeats without a single renderable frame.
+    // Only a frame or an explicit retry restores the automatic retry budget.
+    final deadline = Timer(const Duration(seconds: 10), () {
+      if (ffi.closed || waitForFirstImage.isFalse) return;
+      // Reconnect dismisses all dialogs, including any newer approval prompt.
+      if (_firstImageReconnects >= 2 || !dialogs.isTopDialog(tag)) {
+        timedOut.value = true;
+        return;
+      }
+      _firstImageReconnects++;
+      reconnect(dialogs, sessionId, false);
+    });
+    waitForImageTimer = deadline;
+    final refresh = Timer(const Duration(seconds: 2), () async {
+      if (!deadline.isActive || ffi.closed || waitForFirstImage.isFalse) return;
+      try {
+        await sessionRefreshVideo(sessionId, pi);
+      } catch (e) {
+        debugPrint('First image refresh failed: $e');
+      }
+    });
+
+    void cancel() {
+      deadline.cancel();
+      closeConnection();
+    }
+
+    void retry() {
+      deadline.cancel();
+      _firstImageReconnects = 0;
+      reconnect(dialogs, sessionId, false);
+    }
+
+    final dismissed = dialogs.show(
+      (setState, close, context) => CustomAlertDialog(
+        content: Obx(() => timedOut.value
+            ? msgboxContent('error', 'Connection Error', 'Timeout')
+            : Row(children: [
+                const SizedBox.square(
+                  dimension: 24,
+                  child: CircularProgressIndicator(strokeWidth: 2.5),
+                ),
+                const SizedBox(width: 16),
+                Flexible(child: Text(translate(kMsgboxTextWaitingForImage))),
+              ])),
+        actions: [
+          dialogButton('Cancel', onPressed: cancel, isOutline: true),
+          dialogButton('Reconnect', onPressed: retry),
+        ],
+        onCancel: cancel,
+      ),
+      tag: tag,
+    );
+    dismissed.whenComplete(() {
+      refresh.cancel();
+      deadline.cancel();
     });
     bind.sessionOnWaitingForImageDialogShow(sessionId: sessionId);
   }
@@ -1394,6 +1473,13 @@ class FfiModel with ChangeNotifier {
     }
 
     final connType = parent.target?.connType;
+    // The wait dialog and even the first texture can arrive during the
+    // sessionGetOption await below. Do not re-arm the wait after that frame.
+    final awaitingOpenBitFunImage = _openBitFunDesktop && !isCache;
+    if (awaitingOpenBitFunImage) {
+      waitForFirstImage.value = true;
+      isRefreshing = false;
+    }
     if (isPeerAndroid) {
       _touchMode = true;
     } else {
@@ -1459,8 +1545,10 @@ class FfiModel with ChangeNotifier {
         _reconnects = 1;
         _offlineReconnectStartTime = null;
         resetRestartReconnectState();
-        waitForFirstImage.value = true;
-        isRefreshing = false;
+        if (!awaitingOpenBitFunImage) {
+          waitForFirstImage.value = true;
+          isRefreshing = false;
+        }
       }
       Map<String, dynamic> features = json.decode(evt['features']);
       _pi.features.privacyMode = features['privacy_mode'] == true;
@@ -4344,6 +4432,7 @@ class FFI {
     }
     if (ffiModel.waitForFirstImage.value == true) {
       ffiModel.waitForFirstImage.value = false;
+      ffiModel._firstImageReconnects = 0;
       ffiModel.cancelPendingRestoreTimer();
       ffiModel.resetRestartReconnectState();
       dialogManager.dismissAll();

@@ -1113,6 +1113,9 @@ class OverlayDialogManager {
   bool existing(String tag) {
     return _dialogs.keys.contains(tag);
   }
+
+  bool isTopDialog(String tag) =>
+      _dialogs.isNotEmpty && _dialogs.keys.last == tag;
 }
 
 makeMobileActionsOverlayEntry(VoidCallback? onHide, {FFI? ffi}) {

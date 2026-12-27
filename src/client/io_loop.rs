@@ -706,6 +706,11 @@ impl<T: InvokeUiSession> Remote<T> {
         misc.set_close_reason(reason.to_owned());
         let mut msg = Message::new();
         msg.set_misc(misc);
+        // The first-frame retry can retire a stalled KCP stream while the
+        // peer still answers heartbeats. Bound this final send as well.
+        if self.handler.is_openbitfun_desktop() {
+            peer.set_send_timeout(KCP_CLOSE_REASON_GONE_DEADLINE.as_millis() as u64);
+        }
         allow_err!(peer.send(&msg).await);
         self.sent_close_reason = true;
     }

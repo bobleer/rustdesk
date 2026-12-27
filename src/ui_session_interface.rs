@@ -228,6 +228,12 @@ impl<T: InvokeUiSession> Session<T> {
             .eq(&ConnType::DEFAULT_CONN)
     }
 
+    pub(crate) fn is_openbitfun_desktop(&self) -> bool {
+        cfg!(feature = "flutter")
+            && crate::client::openbitfun_session::is_active()
+            && self.is_default()
+    }
+
     pub fn is_view_camera(&self) -> bool {
         self.lc.read().unwrap().conn_type.eq(&ConnType::VIEW_CAMERA)
     }
@@ -1321,11 +1327,14 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn reconnect(&self, force_relay: bool) {
+        // Flutter starts the first round without storing its thread handle.
+        // A live OpenBitFun desktop can be waiting for video at that point.
+        let native_desktop = self.is_openbitfun_desktop();
         // 1. If current session is connecting, do not reconnect.
         // 2. If the connection is established, send `Data::Close`.
         // 3. If the connection is disconnected, do nothing.
         let mut connection_round_state_lock = self.connection_round_state.lock().unwrap();
-        if self.thread.lock().unwrap().is_some() {
+        if native_desktop || self.thread.lock().unwrap().is_some() {
             match connection_round_state_lock.state {
                 ConnectionState::Connecting => return,
                 ConnectionState::Connected => self.send(Data::Close),
@@ -1334,6 +1343,16 @@ impl<T: InvokeUiSession> Session<T> {
         }
         let round = connection_round_state_lock.new_round();
         drop(connection_round_state_lock);
+
+        // The old KCP loop holds the peer's clipboard receiver across its
+        // final send and flush. Give the next round its own receiver so it
+        // can read the login response even if that send is still blocked.
+        #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+        if native_desktop {
+            if let Some(id) = clipboard::get_client_conn_id(&self.get_id()) {
+                clipboard::remove_channel_by_conn_id(id);
+            }
+        }
 
         let cloned = self.clone();
 
