@@ -104,7 +104,30 @@ fn run_host_mode() -> Result<()> {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()?;
-        rt.block_on(host::run_host(start, shutdown_rx))
+        let result = rt.block_on(host::run_host(start, shutdown_rx));
+        #[cfg(windows)]
+        {
+            drop(rt);
+            release_host_privacy();
+        }
+        result
+    }
+}
+
+// Parent EOF can cancel a connection before its normal cleanup. Drop the
+// runtime's connection tasks and locks before stopping the privacy worker.
+#[cfg(any(windows, target_os = "macos"))]
+fn release_host_privacy() {
+    if std::env::var_os("OPENBITFUN_RUSTDESK_NO_CM").is_none() {
+        return;
+    }
+    let Some(owner) = crate::privacy_mode::get_privacy_mode_conn_id() else {
+        return;
+    };
+    if owner != crate::privacy_mode::INVALID_PRIVACY_MODE_CONN_ID {
+        if let Some(Err(err)) = crate::privacy_mode::turn_off_privacy(owner, None) {
+            hbb_common::log::error!("Failed to restore the display on host shutdown: {err}");
+        }
     }
 }
 
@@ -163,6 +186,8 @@ fn run_host_with_macos_main_loop(start: Start, shutdown_rx: watch::Receiver<bool
                 .build()
                 .map_err(Into::into)
                 .and_then(|rt| rt.block_on(host::run_host(start, shutdown_rx)));
+            // AppKit teardown still needs the main run loop while it runs.
+            release_host_privacy();
             if let Ok(mut guard) = result_for_worker.lock() {
                 *guard = Some(res);
             }

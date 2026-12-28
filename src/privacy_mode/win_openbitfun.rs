@@ -19,8 +19,8 @@ use std::{
 };
 use winapi::{
     shared::{
-        minwindef::{FALSE, LPARAM, LRESULT, TRUE, UINT, WPARAM},
-        windef::{HDC, HWND, RECT},
+        minwindef::{BOOL, FALSE, LPARAM, LRESULT, TRUE, UINT, WPARAM},
+        windef::{HDC, HWINEVENTHOOK, HWND, RECT},
     },
     um::{
         libloaderapi::GetModuleHandleW,
@@ -34,6 +34,7 @@ use winapi::{
 
 const EXCLUDE_FROM_CAPTURE: u32 = 0x11;
 const RECONFIGURE: u32 = WM_APP + 1;
+const RAISE_SCREENS: u32 = WM_APP + 2;
 
 pub(super) struct PrivacyModeImpl {
     key: String,
@@ -164,7 +165,113 @@ impl Drop for Window {
     }
 }
 
+// Topmost windows share one z-order. A new IME candidate window or popup
+// can move ahead of us. Queue one re-raise per message batch without taking
+// focus from the remote user's application or injecting code into it.
+struct WindowEvents(HWINEVENTHOOK);
+
+impl WindowEvents {
+    fn subscribe() -> Option<Self> {
+        let hook = unsafe {
+            SetWinEventHook(
+                EVENT_OBJECT_SHOW,
+                EVENT_OBJECT_REORDER,
+                null_mut(),
+                Some(window_event),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            )
+        };
+        if hook.is_null() {
+            log::warn!(
+                "Using periodic privacy window checks: {}",
+                Error::last_os_error()
+            );
+            None
+        } else {
+            Some(Self(hook))
+        }
+    }
+}
+
+impl Drop for WindowEvents {
+    fn drop(&mut self) {
+        unsafe {
+            UnhookWinEvent(self.0);
+        }
+    }
+}
+
+unsafe extern "system" fn window_event(
+    _: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    object: i32,
+    child: i32,
+    _: u32,
+    _: u32,
+) {
+    if object == OBJID_WINDOW
+        && child == CHILDID_SELF
+        && !hwnd.is_null()
+        && (event == EVENT_OBJECT_SHOW || event == EVENT_OBJECT_REORDER)
+        && GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST as isize != 0
+    {
+        PostThreadMessageW(GetCurrentThreadId(), RAISE_SCREENS, 0, 0);
+    }
+}
+
+// A click-through window cannot hide the hardware cursor via WM_SETCURSOR.
+// The newer capture-exclusion path has no competing Magnifier capturer.
+// Older builds already own that API in the capture thread.
+struct HiddenCursor {
+    _library: hbb_common::libloading::os::windows::Library,
+    show: unsafe extern "system" fn(BOOL) -> BOOL,
+    uninitialize: unsafe extern "system" fn() -> BOOL,
+}
+
+impl HiddenCursor {
+    fn hide() -> ResultType<Self> {
+        use hbb_common::libloading::os::windows::{Library, LOAD_LIBRARY_SEARCH_SYSTEM32};
+        unsafe {
+            let lib = Library::load_with_flags("Magnification.dll", LOAD_LIBRARY_SEARCH_SYSTEM32)?;
+            let initialize = *lib.get::<unsafe extern "system" fn() -> BOOL>(b"MagInitialize\0")?;
+            let uninitialize =
+                *lib.get::<unsafe extern "system" fn() -> BOOL>(b"MagUninitialize\0")?;
+            let show =
+                *lib.get::<unsafe extern "system" fn(BOOL) -> BOOL>(b"MagShowSystemCursor\0")?;
+            if initialize() == FALSE {
+                bail!("MagInitialize failed: {}", Error::last_os_error());
+            }
+            if show(FALSE) == FALSE {
+                let error = Error::last_os_error();
+                uninitialize();
+                bail!("MagShowSystemCursor failed: {}", error);
+            }
+            Ok(Self {
+                _library: lib,
+                show,
+                uninitialize,
+            })
+        }
+    }
+}
+
+impl Drop for HiddenCursor {
+    fn drop(&mut self) {
+        unsafe {
+            if (self.show)(TRUE) == FALSE {
+                log::warn!("Restore Windows cursor: {}", Error::last_os_error());
+            }
+            (self.uninitialize)();
+        }
+    }
+}
+
 struct Windows {
+    _events: Option<WindowEvents>,
+    _cursor: Option<HiddenCursor>,
     screens: Vec<Window>,
     exclude: bool,
 }
@@ -183,8 +290,25 @@ impl Windows {
         register_class()?;
         let exclude = key == PRIVACY_MODE_IMPL_WIN_EXCLUDE_FROM_CAPTURE;
         let screens = cover_displays(exclude)?;
+        let events = WindowEvents::subscribe();
+        let cursor = if exclude {
+            match HiddenCursor::hide() {
+                Ok(cursor) => Some(cursor),
+                Err(err) => {
+                    log::warn!("Windows could not hide the local pointer: {}", err);
+                    None
+                }
+            }
+        } else {
+            None
+        };
         win_input::hook()?;
-        Ok(Self { screens, exclude })
+        Ok(Self {
+            _events: events,
+            _cursor: cursor,
+            screens,
+            exclude,
+        })
     }
 
     fn run(&mut self, stop: &OwnedHandle) -> ResultType<()> {
@@ -192,17 +316,16 @@ impl Windows {
         let mut last_check = Instant::now();
         loop {
             unsafe {
-                match MsgWaitForMultipleObjects(1, &signal, FALSE, 1_000, QS_ALLINPUT) {
-                    WAIT_OBJECT_0 => return Ok(()),
-                    WAIT_FAILED => bail!("Privacy wait failed: {}", Error::last_os_error()),
-                    _ => {}
-                }
+                // Drain events queued during startup before the first wait.
+                // Windows can otherwise defer a synchronous popup until timeout.
                 let mut msg: MSG = zeroed();
                 let mut changed = false;
+                let mut raise = false;
                 while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != FALSE {
                     match msg.message {
                         WM_QUIT => bail!("Privacy window closed"),
                         RECONFIGURE => changed = true,
+                        RAISE_SCREENS => raise = true,
                         _ => {
                             DispatchMessageW(&msg);
                         }
@@ -222,7 +345,10 @@ impl Windows {
                         // Keep the old covers until the entire replacement set is ready.
                         self.screens = cover_displays(self.exclude)?;
                     }
-                    // An application can put another topmost window in front of us.
+                    last_check = Instant::now();
+                    raise = true;
+                }
+                if raise {
                     for screen in &self.screens {
                         if SetWindowPos(
                             screen.0,
@@ -237,7 +363,11 @@ impl Windows {
                             bail!("Raise privacy window: {}", Error::last_os_error());
                         }
                     }
-                    last_check = Instant::now();
+                }
+                match MsgWaitForMultipleObjects(1, &signal, FALSE, 1_000, QS_ALLINPUT) {
+                    WAIT_OBJECT_0 => return Ok(()),
+                    WAIT_FAILED => bail!("Privacy wait failed: {}", Error::last_os_error()),
+                    _ => {}
                 }
             }
         }
@@ -376,15 +506,20 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: UINT, w: WPARAM, l: LPARA
 }
 
 unsafe fn paint_notice(hwnd: HWND, dc: HDC, width: i32, height: i32) {
+    const LOGO: i32 = 104;
+    const TITLE: i32 = LOGO + 16;
+    const CAPTION: i32 = TITLE + 40;
+    const CONTENT: i32 = CAPTION + 24;
     let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
     let dpi = super::win_virtual_display::monitor_dpi(monitor).unwrap_or(96);
     let scale = (dpi as f64 / 96.)
         .min(width as f64 / 340.)
-        .min(height as f64 / 180.);
+        .min(height as f64 / (CONTENT + 32) as f64);
     let px = |points: i32| (points as f64 * scale).round() as i32;
     let step = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as i32;
     let x = width / 2 + (width - px(320)) * ((step * 39 + 50) % 101 - 50) / 120;
-    let y = height / 2 - px(70) + (height - px(150)) * ((step * 27 + 50) % 101 - 50) / 120;
+    let y =
+        height / 2 - px(CONTENT) / 2 + (height - px(CONTENT)) * ((step * 27 + 50) % 101 - 50) / 120;
 
     static MARK: OnceLock<Option<image::RgbaImage>> = OnceLock::new();
     if let Some(mark) = MARK.get_or_init(|| {
@@ -409,10 +544,10 @@ unsafe fn paint_notice(hwnd: HWND, dc: HDC, width: i32, height: i32) {
         SetBrushOrgEx(dc, 0, 0, null_mut());
         StretchDIBits(
             dc,
-            x - px(32),
+            x - px(LOGO) / 2,
             y,
-            px(64),
-            px(64),
+            px(LOGO),
+            px(LOGO),
             0,
             0,
             header.biWidth,
@@ -431,8 +566,8 @@ unsafe fn paint_notice(hwnd: HWND, dc: HDC, width: i32, height: i32) {
     SetBkMode(dc, TRANSPARENT as _);
     SetTextAlign(dc, TA_TOP | TA_CENTER);
     for (text, face, weight, size, top, color) in [
-        ("OpenBitFun", "Segoe UI", FW_SEMIBOLD, 24, 80, 0xf0f0f0),
-        (subtitle, font, FW_NORMAL, 16, 120, 0xb5b5b5),
+        ("OpenBitFun", "Segoe UI", FW_SEMIBOLD, 24, TITLE, 0xf0f0f0),
+        (subtitle, font, FW_NORMAL, 16, CAPTION, 0xb5b5b5),
     ] {
         let font = CreateFontW(
             -px(size),

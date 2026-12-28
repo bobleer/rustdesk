@@ -16,7 +16,7 @@ extern void (*MacPrivacyBlackoutLost)();
 - (BOOL)isOpaque { return YES; }
 
 - (void)drawRect:(NSRect)dirtyRect {
-    [[NSColor colorWithWhite:0.035 alpha:1] setFill];
+    [NSColor.blackColor setFill];
     NSRectFill(dirtyRect);
 
     NSString *title = @"OpenBitFun";
@@ -31,7 +31,9 @@ extern void (*MacPrivacyBlackoutLost)();
         NSForegroundColorAttributeName: [NSColor colorWithWhite:0.71 alpha:1],
     };
     NSSize a = [title sizeWithAttributes:heading], b = [text sizeWithAttributes:caption];
-    CGFloat w = MAX(a.width, b.width), h = 64 + 16 + a.height + 8 + b.height;
+    const CGFloat logoSize = 104, logoGap = 24, captionGap = 12;
+    CGFloat w = MAX(logoSize, MAX(a.width, b.width));
+    CGFloat h = logoSize + logoGap + a.height + captionGap + b.height;
     CGFloat scale = MIN(1., 0.9 * MIN(NSWidth(self.bounds) / w, NSHeight(self.bounds) / h));
     if (scale <= 0) return;
     CGFloat x = w / 2 + (NSWidth(self.bounds) / scale - w) * (0.08 + 0.84 * fmod(0.5 + _step * 0.382, 1.));
@@ -39,8 +41,8 @@ extern void (*MacPrivacyBlackoutLost)();
     [NSGraphicsContext saveGraphicsState];
     CGContextScaleCTM(NSGraphicsContext.currentContext.CGContext, scale, scale);
     [text drawAtPoint:NSMakePoint(round(x - b.width / 2), round(y)) withAttributes:caption];
-    [title drawAtPoint:NSMakePoint(round(x - a.width / 2), round(y + b.height + 8)) withAttributes:heading];
-    [_logo drawInRect:NSMakeRect(round(x - 32), round(y + h - 64), 64, 64)];
+    [title drawAtPoint:NSMakePoint(round(x - a.width / 2), round(y + b.height + captionGap)) withAttributes:heading];
+    [_logo drawInRect:NSMakeRect(round(x - logoSize / 2), round(y + h - logoSize), logoSize, logoSize)];
     [NSGraphicsContext restoreGraphicsState];
 }
 @end
@@ -52,6 +54,7 @@ extern void (*MacPrivacyBlackoutLost)();
 @property(nonatomic, strong) NSArray<NSPanel *> *panels;
 @property(nonatomic, strong) NSTimer *timer;
 @property(nonatomic) NSApplicationActivationPolicy originalPolicy;
+@property(nonatomic) BOOL cursorHidden;
 - (void)refresh;
 @end
 
@@ -73,6 +76,11 @@ static void ScreensChanged(CGDirectDisplayID, CGDisplayChangeSummaryFlags flags,
     CGDisplayRemoveReconfigurationCallback(ScreensChanged, nullptr);
     [_timer invalidate];
     _timer = nil;
+    if (_cursorHidden) {
+        if (CGDisplayShowCursor(kCGNullDirectDisplay) != kCGErrorSuccess)
+            NSLog(@"Could not restore the local cursor after privacy mode");
+        _cursorHidden = NO;
+    }
     for (NSPanel *panel in _panels) {
         panel.delegate = nil;
         [panel close];
@@ -112,7 +120,8 @@ static void ScreensChanged(CGDirectDisplayID, CGDisplayChangeSummaryFlags flags,
             styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
             backing:NSBackingStoreBuffered defer:NO];
         panel.releasedWhenClosed = NO;
-        panel.level = CGWindowLevelForKey(kCGScreenSaverWindowLevelKey) + 1;
+        // Candidate windows from input methods may sit above the screen saver.
+        panel.level = CGWindowLevelForKey(kCGMaximumWindowLevelKey);
         panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
             NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorIgnoresCycle |
             NSWindowCollectionBehaviorFullScreenAuxiliary;
@@ -149,6 +158,10 @@ static void ScreensChanged(CGDirectDisplayID, CGDisplayChangeSummaryFlags flags,
         ![NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory]) ||
         CGDisplayRegisterReconfigurationCallback(ScreensChanged, nullptr) != kCGErrorSuccess ||
         ![self coverScreens]) return NO;
+    // CoreGraphics counts cursor hides globally, regardless of the display
+    // argument. Balance one successful hide across all monitors and refreshes.
+    _cursorHidden = CGDisplayHideCursor(kCGNullDirectDisplay) == kCGErrorSuccess;
+    if (!_cursorHidden) NSLog(@"Could not hide the local cursor during privacy mode");
     _timer = [NSTimer scheduledTimerWithTimeInterval:15 target:self selector:@selector(advance:)
                                            userInfo:nil repeats:YES];
     return YES;
