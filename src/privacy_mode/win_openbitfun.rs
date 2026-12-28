@@ -7,7 +7,7 @@ use super::{
     PrivacyMode, PrivacyModeState, INVALID_PRIVACY_MODE_CONN_ID,
     PRIVACY_MODE_IMPL_WIN_EXCLUDE_FROM_CAPTURE,
 };
-use hbb_common::{allow_err, anyhow::anyhow, bail, ResultType};
+use hbb_common::{allow_err, anyhow::anyhow, bail, log, ResultType};
 use std::{
     io::Error,
     mem::{size_of, zeroed},
