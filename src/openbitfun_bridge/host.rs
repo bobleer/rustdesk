@@ -56,6 +56,10 @@ pub fn init_isolated_config(role: &str, password: Option<&str>, view_only: bool)
     Config::set_option("enable-record-session".to_string(), "N".to_string());
     Config::set_option("enable-file-transfer".to_string(), if view_only { "N" } else { "Y" }.to_string());
     Config::set_option("enable-clipboard".to_string(), if view_only { "N" } else { "Y" }.to_string());
+    Config::set_option(
+        base::config::keys::OPTION_ENABLE_PRIVACY_MODE.to_owned(),
+        if view_only { "N" } else { "Y" }.to_owned(),
+    );
     Config::set_option("enable-keyboard".to_string(), if view_only { "N" } else { "Y" }.to_string());
     Config::set_option("enable-audio".to_string(), "Y".to_string());
     Config::set_option("enable-abr".to_string(), "Y".to_string());

@@ -306,6 +306,7 @@ static CFMachPortRef g_eventTap = NULL;
 static CFRunLoopSourceRef g_runLoopSource = NULL;
 static std::mutex g_privacyModeMutex;
 static bool g_privacyModeActive = false;
+void (*MacPrivacyBlackoutLost)() = nullptr;
 
 // Flag to request asynchronous shutdown of privacy mode.
 // This is set by DisplayReconfigurationCallback when an error occurs, instead of calling
@@ -444,6 +445,7 @@ static void ScheduleAsyncPrivacyModeShutdown(const char* reason) {
         if (g_privacyModeShutdownRequested && g_privacyModeActive) {
             NSLog(@"Executing deferred privacy mode shutdown");
             TurnOffPrivacyModeInternal();
+            if (MacPrivacyBlackoutLost) MacPrivacyBlackoutLost();
         }
         g_privacyModeShutdownRequested = false;
     });
@@ -682,7 +684,7 @@ CGEventRef MyEventTapCallback(CGEventTapProxy proxy, CGEventType type, CGEventRe
 
 // Helper function to set up EventTap on the main thread
 // Returns true if EventTap was successfully created and enabled
-static bool SetupEventTapOnMainThread() {
+bool SetupEventTapOnMainThread() {
     __block bool success = false;
     
     void (^setupBlock)(void) = ^{
@@ -737,7 +739,7 @@ static bool SetupEventTapOnMainThread() {
 }
 
 // Helper function to tear down EventTap on the main thread
-static void TeardownEventTapOnMainThread() {
+void TeardownEventTapOnMainThread() {
     void (^teardownBlock)(void) = ^{
         if (g_eventTap) {
             CGEventTapEnable(g_eventTap, false);
@@ -831,16 +833,18 @@ extern "C" bool MacSetPrivacyMode(bool on) {
         }
 
         // 2. Register display reconfiguration callback to handle hot-plug events
-        CGDisplayRegisterReconfigurationCallback(DisplayReconfigurationCallback, NULL);
+        if (CGDisplayRegisterReconfigurationCallback(DisplayReconfigurationCallback, NULL) != kCGErrorSuccess) {
+            TeardownEventTapOnMainThread();
+            return false;
+        }
 
         // 3. Gamma Blackout
         uint32_t count = 0;
-        CGGetOnlineDisplayList(0, NULL, &count);
+        if (CGGetOnlineDisplayList(0, NULL, &count) != kCGErrorSuccess) count = 0;
         std::vector<CGDirectDisplayID> displays(count);
-        CGGetOnlineDisplayList(count, displays.data(), &count);
+        if (count && CGGetOnlineDisplayList(count, displays.data(), &count) != kCGErrorSuccess) count = 0;
 
         uint32_t blackoutSuccessCount = 0;
-        uint32_t blackoutAttemptCount = 0;
 
         for (uint32_t i = 0; i < count; i++) {
             CGDirectDisplayID d = displays[i];
@@ -889,7 +893,6 @@ extern "C" bool MacSetPrivacyMode(bool on) {
                 uint32_t capacity = CGDisplayGammaTableCapacity(d);
                 if (capacity > 0) {
                     std::vector<CGGammaValue> zeros(capacity, 0.0f);
-                    blackoutAttemptCount++;
                     CGError error = CGSetDisplayTransferByTable(d, capacity, zeros.data(), zeros.data(), zeros.data());
                     if (error != kCGErrorSuccess) {
                         NSLog(@"MacSetPrivacyMode: Failed to blackout display (ID: %u, UUID: %s, error: %d)", (unsigned)d, uuid.c_str(), error);
@@ -903,8 +906,8 @@ extern "C" bool MacSetPrivacyMode(bool on) {
         }
         
         // Return false if any display failed to blackout - privacy mode requires ALL displays to be blacked out
-        if (blackoutAttemptCount > 0 && blackoutSuccessCount < blackoutAttemptCount) {
-            NSLog(@"MacSetPrivacyMode: Failed to blackout all displays (%u/%u succeeded)", blackoutSuccessCount, blackoutAttemptCount);
+        if (count == 0 || blackoutSuccessCount != count) {
+            NSLog(@"MacSetPrivacyMode: Failed to blackout all displays (%u/%u succeeded)", blackoutSuccessCount, count);
             // Clean up: unregister callback and disable event tap since we're failing
             CGDisplayRemoveReconfigurationCallback(DisplayReconfigurationCallback, NULL);
             TeardownEventTapOnMainThread();

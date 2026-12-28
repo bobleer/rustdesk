@@ -223,7 +223,7 @@ fn closest_mode(
 
 // Looked up at run time: Windows 7 has no shcore.dll, and a static import would stop RustDesk
 // from starting there.
-fn monitor_dpi(monitor: winapi::shared::windef::HMONITOR) -> ResultType<u32> {
+pub(super) fn monitor_dpi(monitor: winapi::shared::windef::HMONITOR) -> ResultType<u32> {
     use hbb_common::libloading::os::windows::{Library, LOAD_LIBRARY_SEARCH_SYSTEM32};
     use winapi::{
         shared::{

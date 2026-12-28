@@ -25,6 +25,19 @@ fn build_mac() {
     }
     b.flag("-std=c++17").file(file).compile("macos");
     println!("cargo:rerun-if-changed={}", file);
+    #[cfg(feature = "screencapturekit")]
+    {
+        let notice = "src/platform/macos_privacy.mm";
+        cc::Build::new()
+            .flag("-std=c++17")
+            .flag("-fobjc-arc")
+            .file(notice)
+            .compile("macos_privacy");
+        println!("cargo:rerun-if-changed={notice}");
+        for framework in ["ScreenCaptureKit", "CoreMedia", "CoreVideo"] {
+            println!("cargo:rustc-link-lib=framework={framework}");
+        }
+    }
 }
 
 #[cfg(all(windows, feature = "inline"))]

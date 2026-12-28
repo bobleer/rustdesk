@@ -555,7 +555,7 @@ fn set_privacy_windows_visible(hwnds: &[HWND], show: bool) -> ResultType<usize> 
     Ok(posted)
 }
 
-fn get_monitor_rects() -> ResultType<Vec<RECT>> {
+pub(super) fn get_monitor_rects() -> ResultType<Vec<RECT>> {
     let mut rects = Vec::new();
     unsafe {
         if FALSE
@@ -633,7 +633,7 @@ fn count_covered_monitors(hwnds: &[HWND], monitor_rects: &[RECT]) -> usize {
     covered
 }
 
-fn rect_covers(window_rect: &RECT, monitor_rect: &RECT) -> bool {
+pub(super) fn rect_covers(window_rect: &RECT, monitor_rect: &RECT) -> bool {
     window_rect.left <= monitor_rect.left
         && window_rect.top <= monitor_rect.top
         && window_rect.right >= monitor_rect.right

@@ -331,6 +331,10 @@ fn create_capturer(
     #[cfg(windows)]
     let mut c: Option<Box<dyn TraitCapturer>> = None;
     if privacy_mode_id > 0 {
+        #[cfg(all(target_os = "macos", feature = "screencapturekit"))]
+        if let Some(capturer) = crate::privacy_mode::macos::notice::capturer(&display)? {
+            return Ok(capturer);
+        }
         #[cfg(windows)]
         {
             // Windows Mode 1 can cover every local monitor with overlay windows,

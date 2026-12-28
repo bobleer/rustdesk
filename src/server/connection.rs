@@ -1242,6 +1242,13 @@ impl Connection<'_> {
                             break;
                         }
                         #[cfg(windows)]
+                        ipc::Data::PrivacyModeState((_, privacy_mode::PrivacyModeState::OffByPeer, impl_key)) => {
+                            conn.send(crate::common::make_privacy_mode_msg(
+                                back_notification::PrivacyModeState::PrvOffByPeer,
+                                impl_key,
+                            )).await;
+                        }
+                        #[cfg(windows)]
                         ipc::Data::PrivacyModeState((_, privacy_mode::PrivacyModeState::OffUnknown, impl_key)) => {
                             if privacy_mode::get_cur_impl_key().as_deref() == Some(impl_key.as_str()) {
                                 conn.privacy_preparation = None;
@@ -1251,7 +1258,7 @@ impl Connection<'_> {
                                 )).await;
                             }
                         }
-                        #[cfg(target_os = "linux")]
+                        #[cfg(any(target_os = "linux", all(target_os = "macos", feature = "screencapturekit")))]
                         ipc::Data::PrivacyModeState((_, privacy_mode::PrivacyModeState::OffUnknown, impl_key)) => {
                             if privacy_mode::get_cur_impl_key().as_deref() == Some(impl_key.as_str()) {
                                 conn.send(crate::common::make_privacy_mode_msg(

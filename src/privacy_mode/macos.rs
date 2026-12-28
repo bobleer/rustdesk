@@ -1,8 +1,19 @@
 use super::{PrivacyMode, PrivacyModeState};
 use hbb_common::{anyhow::anyhow, ResultType};
 
+#[cfg(feature = "screencapturekit")]
+pub(crate) mod notice;
+
 extern "C" {
     fn MacSetPrivacyMode(on: bool) -> bool;
+}
+
+fn set_privacy_mode(owner: i32) -> bool {
+    #[cfg(feature = "screencapturekit")]
+    if std::env::var_os("OPENBITFUN_RUSTDESK_NO_CM").is_some() {
+        return notice::set_owner(owner);
+    }
+    unsafe { MacSetPrivacyMode(owner != 0) }
 }
 
 pub const PRIVACY_MODE_IMPL: &str = "privacy_mode_impl_macos";
@@ -31,9 +42,7 @@ impl PrivacyMode for PrivacyModeImpl {
     }
 
     fn clear(&mut self) {
-        unsafe {
-            MacSetPrivacyMode(false);
-        }
+        set_privacy_mode(0);
         self.conn_id = 0;
     }
 
@@ -41,7 +50,7 @@ impl PrivacyMode for PrivacyModeImpl {
         if self.check_on_conn_id(conn_id)? {
             return Ok(true);
         }
-        let success = unsafe { MacSetPrivacyMode(true) };
+        let success = set_privacy_mode(conn_id);
         if !success {
             return Err(anyhow!("Failed to turn on privacy mode"));
         }
@@ -50,12 +59,8 @@ impl PrivacyMode for PrivacyModeImpl {
     }
 
     fn turn_off_privacy(&mut self, conn_id: i32, _state: Option<PrivacyModeState>) -> ResultType<()> {
-        // Note: The `_state` parameter is intentionally ignored on macOS.
-        // On Windows, it's used to notify the connection manager about privacy mode state changes
-        // (see win_topmost_window.rs). macOS currently has a simpler single-mode implementation
-        // without the need for such cross-component state synchronization.
         self.check_off_conn_id(conn_id)?;
-        let success = unsafe { MacSetPrivacyMode(false) };
+        let success = set_privacy_mode(0);
         if !success {
             return Err(anyhow!("Failed to turn off privacy mode"));
         }

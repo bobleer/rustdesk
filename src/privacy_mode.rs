@@ -21,6 +21,8 @@ mod win_input;
 #[cfg(windows)]
 pub mod win_mag;
 #[cfg(windows)]
+mod win_openbitfun;
+#[cfg(windows)]
 pub mod win_topmost_window;
 
 #[cfg(target_os = "macos")]
@@ -157,6 +159,33 @@ lazy_static::lazy_static! {
     };
 }
 
+#[cfg(windows)]
+fn windows_overlay(impl_key: &str) -> Box<dyn PrivacyMode> {
+    if std::env::var_os("OPENBITFUN_RUSTDESK_NO_CM").is_some() {
+        Box::new(win_openbitfun::PrivacyModeImpl::new(impl_key))
+    } else {
+        Box::new(win_topmost_window::PrivacyModeImpl::new(impl_key))
+    }
+}
+
+// The sidecar has no connection manager. Tell the owning session directly if
+// the local user exits privacy mode or the host loses display coverage.
+#[cfg(any(windows, all(target_os = "macos", feature = "screencapturekit")))]
+fn notify_openbitfun_owner(owner: i32, state: PrivacyModeState, impl_key: &str) {
+    let connections = crate::server::AUTHED_CONNS.lock().unwrap();
+    if let Some(conn) = connections.iter().find(|c| c.conn_id == owner) {
+        let data = crate::ipc::Data::PrivacyModeState((owner, state, impl_key.to_owned()));
+        if let Err(err) = conn.sender.send(data) {
+            hbb_common::throttled_log!(
+                std::time::Duration::from_secs(30),
+                warn,
+                "Could not notify privacy mode owner: {}",
+                err
+            );
+        }
+    }
+}
+
 pub type PrivacyModeCreator = fn(impl_key: &str) -> Box<dyn PrivacyMode>;
 lazy_static::lazy_static! {
     static ref PRIVACY_MODE_CREATOR: Arc<Mutex<HashMap<&'static str, PrivacyModeCreator>>> = {
@@ -179,13 +208,9 @@ lazy_static::lazy_static! {
         #[cfg(windows)]
         {
             if win_exclude_from_capture::is_supported() {
-                map.insert(win_exclude_from_capture::PRIVACY_MODE_IMPL, |impl_key: &str| {
-                    Box::new(win_exclude_from_capture::PrivacyModeImpl::new(impl_key))
-                });
+                map.insert(win_exclude_from_capture::PRIVACY_MODE_IMPL, windows_overlay);
             } else {
-                map.insert(win_mag::PRIVACY_MODE_IMPL, |impl_key: &str| {
-                    Box::new(win_mag::PrivacyModeImpl::new(impl_key))
-                });
+                map.insert(win_mag::PRIVACY_MODE_IMPL, windows_overlay);
             }
 
             map.insert(win_virtual_display::PRIVACY_MODE_IMPL, |impl_key: &str| {
